@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nestor — AI Chấm bài, Check AI &amp; Phê bình Văn học</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+  <!-- Top Header -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-[#1e3a5f] text-white flex items-center justify-center font-bold text-lg shadow-sm">N</div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg font-bold text-[#1e3a5f] leading-tight">Nestor</h1>
+            <span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium">Văn học Cử nhân &amp; Cao học</span>
+          </div>
+          <p class="text-xs text-slate-500">Chấm tiểu luận, kiểm chứng trích dẫn &amp; gắn cờ nghi vấn AI</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- Live Brain Pill + Picker Button -->
+        <button id="btn-open-brain-modal" class="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-800 transition">
+          <span id="brain-dot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
+          <span id="brain-pill-text">Đang tải bộ não...</span>
+          <span class="text-[#1e3a5f] font-semibold underline ml-1">Chọn Não</span>
+        </button>
+
+        <nav class="flex flex-wrap items-center gap-1" id="main-nav">
+          <button data-tab="assignments" class="nav-btn active px-3 py-1.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100">Đợt chấm bài</button>
+          <button data-tab="review" class="nav-btn px-3 py-1.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100">Duyệt bài</button>
+          <button data-tab="students" class="nav-btn px-3 py-1.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100">Hồ sơ SV</button>
+          <button data-tab="samples" class="nav-btn px-3 py-1.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100">Kho Bài mẫu</button>
+          <button data-tab="memory" class="nav-btn px-3 py-1.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100">Trí nhớ GV</button>
+          <button data-tab="settings" class="nav-btn px-3 py-1.5 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100">Bộ Não &amp; Cài đặt</button>
+        </nav>
+      </div>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 py-5">
+    <!-- Quick-Start Banner (shown when no Cloud API key configured yet) -->
+    <div id="quickstart-banner" class="hidden card-box p-3.5 mb-3 bg-blue-50 border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="text-blue-900">
+        <strong>Chào mừng đến với Nestor!</strong>
+        <span id="quickstart-text">Đang kiểm tra bộ não...</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-qs-brain" class="px-2.5 py-1 font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Mở Chọn Não / Nhập API Key</button>
+        <button id="btn-qs-dismiss" class="px-2 py-1 border border-blue-200 rounded-lg text-blue-800 hover:bg-blue-100">Ẩn</button>
+      </div>
+    </div>
+
+    <!-- TAB 1: ĐỢT CHẤM BÀI -->
+    <section id="tab-assignments" class="tab-panel space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Left: Assignments & Setup Form -->
+        <div class="lg:col-span-4 space-y-4">
+          <div class="card-box p-4">
+            <div class="flex items-center justify-between mb-3">
+              <h2 class="font-semibold text-base text-slate-800">Danh sách đợt chấm</h2>
+              <button id="btn-new-assignment" class="px-2.5 py-1.5 text-xs font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">+ Tạo đợt mới</button>
+            </div>
+            <div id="assignments-list" class="space-y-2 max-h-72 overflow-y-auto pr-1"></div>
+          </div>
+
+          <div class="card-box p-4">
+            <h3 id="assignment-form-title" class="font-semibold text-base text-slate-800 mb-3">Thiết lập đợt chấm</h3>
+            <form id="assignment-form" class="space-y-3">
+              <input type="hidden" id="asg-id" value="" />
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Tiêu đề đợt chấm *</label>
+                <input id="asg-title" type="text" required placeholder="VD: Tiểu luận Truyện Kiều - K68" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1e3a5f]" />
+              </div>
+              <div class="grid grid-cols-3 gap-2">
+                <div>
+                  <label class="block text-xs font-medium text-slate-600 mb-1">Cấp học</label>
+                  <select id="asg-level" class="w-full px-2 py-2 text-sm border border-slate-300 rounded-lg">
+                    <option value="cu_nhan">Cử nhân</option>
+                    <option value="cao_hoc">Cao học</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-600 mb-1">Thang điểm</label>
+                  <input id="asg-scale" type="number" step="0.5" min="1" value="10" class="w-full px-2 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-600 mb-1">Làm tròn</label>
+                  <select id="asg-rounding" class="w-full px-2 py-2 text-sm border border-slate-300 rounded-lg">
+                    <option value="0.25">0.25</option>
+                    <option value="0.5">0.50</option>
+                    <option value="0.1">0.10</option>
+                    <option value="0">Không</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Đề bài</label>
+                <textarea id="asg-prompt" rows="3" placeholder="Nhập đề bài / câu hỏi nghiên cứu..." class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"></textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Yêu cầu cụ thể &amp; Rubric</label>
+                <textarea id="asg-rubric" rows="4" placeholder="VD: Luận điểm 4đ, Dẫn chứng & Trích dẫn 3đ, Cảm thụ & Văn phong 3đ..." class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"></textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Bài mẫu tham chiếu (tùy chọn)</label>
+                <div id="asg-samples-picker" class="max-h-28 overflow-y-auto border border-slate-200 rounded-lg p-2 space-y-1 text-xs bg-slate-50"></div>
+              </div>
+              <div class="flex gap-2 pt-1">
+                <button type="submit" class="flex-1 py-2 text-sm font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Lưu đợt chấm</button>
+                <button type="button" id="btn-cancel-asg-edit" class="px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-100">Làm mới</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Right: Selected Assignment Workspace -->
+        <div class="lg:col-span-8 space-y-4">
+          <div id="no-assignment-selected" class="card-box p-8 text-center text-slate-500">
+            Hãy tạo mới hoặc chọn một đợt chấm bên trái để nạp bài và nhờ Nestor chấm.
+          </div>
+
+          <div id="assignment-workspace" class="hidden space-y-4">
+            <div class="card-box p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="flex items-center gap-2">
+                  <h2 id="ws-asg-title" class="text-lg font-bold text-slate-900"></h2>
+                  <span id="ws-asg-level" class="px-2 py-0.5 text-xs font-medium rounded-full bg-blue-50 text-blue-700 border border-blue-200"></span>
+                </div>
+                <p id="ws-asg-meta" class="text-xs text-slate-500 mt-0.5"></p>
+              </div>
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                  <input id="export-include-marked" type="checkbox" checked class="rounded border-slate-300 text-[#1e3a5f]" />
+                  <span>Bao gồm cột <strong>Marked</strong> (Đánh dấu nghi vấn AI)</span>
+                </label>
+                <button id="btn-export-excel" class="px-3 py-1.5 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800">Xuất Excel (.xlsx)</button>
+              </div>
+            </div>
+
+            <!-- Upload & Google Docs -->
+            <div class="card-box p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-semibold text-sm text-slate-800">Nạp bài làm hàng loạt (.docx, .pdf hoặc Google Docs)</h3>
+                <button id="btn-load-demo-samples" class="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-100 text-slate-700">+ Nạp 2 bài mẫu thử nghiệm (.docx)</button>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div id="dropzone" class="border-2 border-dashed border-slate-300 rounded-xl p-5 text-center cursor-pointer hover:border-[#1e3a5f] transition">
+                  <input id="file-input" type="file" multiple accept=".docx,.pdf" class="hidden" />
+                  <p class="text-sm font-medium text-slate-700">Kéo-thả nhiều file <code>.docx</code> hoặc <code>.pdf</code></p>
+                  <p class="text-xs text-slate-500 mt-1">hoặc bấm để chọn file từ máy</p>
+                </div>
+                <div class="flex flex-col gap-2">
+                  <textarea id="gdocs-urls" rows="3" placeholder="Dán danh sách link Google Docs (mỗi dòng 1 link công khai)..." class="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
+                  <button id="btn-import-gdocs" class="px-3 py-1.5 text-xs font-medium bg-slate-800 text-white rounded-lg hover:bg-slate-700 self-start">Tải bài từ Google Docs</button>
+                </div>
+              </div>
+              <div id="upload-feedback" class="hidden text-xs space-y-1 p-3 rounded-lg bg-slate-50 border border-slate-200"></div>
+            </div>
+
+            <!-- Batch Controls -->
+            <div class="card-box p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <button id="btn-batch-start" class="px-3.5 py-1.5 text-sm font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Nestor chấm bài chờ</button>
+                  <button id="btn-batch-pause" class="hidden px-3 py-1.5 text-sm font-medium bg-amber-600 text-white rounded-lg hover:bg-amber-700">Tạm dừng</button>
+                  <button id="btn-batch-resume" class="hidden px-3 py-1.5 text-sm font-medium bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">Chạy tiếp</button>
+                  <button id="btn-batch-retry" class="px-3 py-1.5 text-sm font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100">Chấm lại bài lỗi</button>
+                </div>
+                <div id="batch-summary-text" class="text-xs text-slate-600">Chưa có bài nộp</div>
+              </div>
+              <div class="w-full bg-slate-200 rounded-full h-2.5 overflow-hidden">
+                <div id="batch-progress-bar" class="bg-[#1e3a5f] h-2.5 transition-all duration-300" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Submissions Table -->
+            <div class="card-box overflow-hidden">
+              <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="font-semibold text-sm text-slate-800">Danh sách bài nộp</h3>
+                <span class="text-xs text-slate-500">Bấm vào từng bài để mở màn hình duyệt 2 cột</span>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-sm text-left">
+                  <thead class="bg-slate-50 text-xs uppercase text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th class="px-3 py-2.5">Sinh viên / File</th>
+                      <th class="px-3 py-2.5">MSV &amp; Ngành</th>
+                      <th class="px-3 py-2.5">Trạng thái</th>
+                      <th class="px-3 py-2.5">Điểm</th>
+                      <th class="px-3 py-2.5">Nghi vấn AI / Cảnh báo</th>
+                      <th class="px-3 py-2.5 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="submissions-tbody" class="divide-y divide-slate-100"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: DUYỆT BÀI (2 CỘT) -->
+    <section id="tab-review" class="tab-panel hidden space-y-4">
+      <div id="review-empty" class="card-box p-8 text-center text-slate-500">
+        Chưa chọn bài nộp nào. Hãy chọn một bài từ tab <strong>Đợt chấm bài</strong>.
+      </div>
+
+      <div id="review-workspace" class="hidden space-y-3">
+        <div class="card-box px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <button id="btn-back-to-asg" class="px-2.5 py-1 text-xs border border-slate-300 rounded-lg hover:bg-slate-100">&larr; Quay lại đợt chấm</button>
+            <span id="rev-header-title" class="font-semibold text-sm text-slate-800"></span>
+            <span id="rev-model-badge" class="px-2 py-0.5 text-[11px] rounded bg-slate-100 text-slate-600"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="btn-rev-prev" class="px-2.5 py-1 text-xs border border-slate-300 rounded-lg hover:bg-slate-100">&laquo; Bài trước</button>
+            <button id="btn-rev-next" class="px-2.5 py-1 text-xs border border-slate-300 rounded-lg hover:bg-slate-100">Bài sau &raquo;</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <!-- Left Column -->
+          <div class="lg:col-span-7 space-y-3 review-col-scroll pr-1">
+            <div id="rev-highlight-bar" class="hidden card-box p-3 bg-amber-50/60 border-amber-200 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold text-amber-900">Đoạn được Nestor gắn cờ nghi vấn AI (bấm để xem lý do):</span>
+                <span id="rev-flag-count" class="text-xs font-medium text-amber-800"></span>
+              </div>
+              <div id="rev-flag-chips" class="flex flex-wrap gap-1.5"></div>
+              <div id="rev-active-reason" class="hidden p-2.5 rounded-lg bg-white border border-amber-300 text-xs text-slate-800"></div>
+            </div>
+
+            <div class="card-box p-6">
+              <div id="rev-essay-body" class="essay-reader"></div>
+            </div>
+
+            <details class="card-box p-4" open>
+              <summary class="font-semibold text-sm text-slate-800 cursor-pointer">Phân tích định lượng Lớp 1 (Code Python thuần)</summary>
+              <div id="rev-layer1-panel" class="mt-3 text-xs space-y-2"></div>
+            </details>
+          </div>
+
+          <!-- Right Column -->
+          <div class="lg:col-span-5 space-y-3 review-col-scroll pr-1">
+            <div id="rev-anomaly-banner" class="hidden rounded-xl border-2 border-red-300 bg-red-50 p-3.5 space-y-1.5">
+              <div class="text-red-800 font-bold text-sm">&#9888; CẢNH BÁO NHẢY VỌT PHONG ĐỘ</div>
+              <p id="rev-anomaly-reason" class="text-xs text-red-900"></p>
+              <div id="rev-anomaly-history" class="text-[11px] text-red-800/90 space-y-0.5 pt-1 border-t border-red-200"></div>
+            </div>
+
+            <div class="card-box p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <h3 class="font-semibold text-sm text-slate-800">Thông tin sinh viên</h3>
+                <button id="btn-rev-edit-meta" class="text-xs text-blue-700 hover:underline">Sửa thông tin</button>
+              </div>
+              <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                <div><span class="text-slate-500">Họ tên:</span> <strong id="rev-ho-ten"></strong></div>
+                <div><span class="text-slate-500">MSV:</span> <strong id="rev-msv"></strong></div>
+                <div><span class="text-slate-500">Chuyên ngành:</span> <span id="rev-nganh"></span></div>
+                <div><span class="text-slate-500">DOB:</span> <span id="rev-dob"></span></div>
+              </div>
+            </div>
+
+            <div class="card-box p-4 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <span class="text-xs text-slate-500 block">Điểm Nestor đề xuất: <strong id="rev-ai-score">-</strong></span>
+                  <span class="text-xs text-slate-500 block">Mức nghi vấn AI: <strong id="rev-ai-risk">-</strong></span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <label class="text-xs font-medium text-slate-700">Điểm chốt:</label>
+                  <input id="rev-score-input" type="number" step="0.25" min="0" class="w-20 px-2 py-1.5 text-base font-bold text-center border border-slate-300 rounded-lg" />
+                </div>
+              </div>
+
+              <div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-2">
+                <label class="inline-flex items-center gap-2 text-xs font-semibold text-amber-900 cursor-pointer">
+                  <input id="rev-marked-check" type="checkbox" class="rounded border-amber-400" />
+                  <span>Đánh dấu Marked (cần lưu ý / kiểm tra lại)</span>
+                </label>
+                <input id="rev-marked-note" type="text" placeholder="Tóm tắt lý do Marked..." class="w-full px-2.5 py-1.5 text-xs border border-amber-300 rounded bg-white" />
+              </div>
+
+              <p id="rev-ai-summary" class="text-xs text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200"></p>
+
+              <div class="flex flex-wrap gap-2">
+                <button id="btn-rev-save" class="flex-1 py-2 text-xs font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Lưu điểm &amp; Ghi chú vào SQLite</button>
+                <button id="btn-rev-regrade-strong" class="px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-100">Chấm lại (Model mạnh)</button>
+              </div>
+            </div>
+
+            <div id="rev-oral-card" class="hidden card-box p-4 border-amber-300 bg-amber-50/40 space-y-2">
+              <h3 class="font-semibold text-sm text-amber-900">Gợi ý câu hỏi kiểm tra miệng</h3>
+              <ul id="rev-oral-list" class="list-disc pl-5 text-xs text-slate-800 space-y-1.5"></ul>
+            </div>
+
+            <div class="card-box p-4 space-y-2">
+              <h3 class="font-semibold text-sm text-slate-800">Chi tiết điểm theo Rubric</h3>
+              <div id="rev-rubric-list" class="space-y-2 text-xs"></div>
+            </div>
+
+            <div class="card-box p-4 space-y-2">
+              <h3 class="font-semibold text-sm text-slate-800">Kiểm chứng trích dẫn &amp; Chi tiết neo</h3>
+              <div id="rev-citation-list" class="space-y-2 text-xs"></div>
+              <div id="rev-grounding-sources" class="pt-2 border-t border-slate-100 text-[11px] text-slate-500"></div>
+            </div>
+
+            <div class="card-box p-4 space-y-3">
+              <h3 class="font-semibold text-sm text-slate-800">Nhận xét &amp; Trí nhớ dài hạn</h3>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Nhận xét chuyên môn (cho bài làm này)</label>
+                <textarea id="rev-nhan-xet" rows="4" class="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Ghi chú thêm của giảng viên</label>
+                <textarea id="rev-ghi-chu-bai" rows="2" class="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
+              </div>
+              <div class="pt-2 border-t border-slate-200 space-y-2">
+                <div class="flex items-center justify-between">
+                  <label class="text-xs font-semibold text-slate-700">Mức độ chú ý dài hạn (Hồ sơ SV)</label>
+                  <select id="rev-student-attention" class="px-2 py-1 text-xs border border-slate-300 rounded-lg">
+                    <option value="binh_thuong">Bình thường</option>
+                    <option value="can_theo_doi_ky">Cần theo dõi kỹ</option>
+                  </select>
+                </div>
+                <textarea id="rev-student-note" rows="2" placeholder="Ghi chú dài hạn về năng lực / lỗi cố hữu của sinh viên..." class="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
+              </div>
+            </div>
+
+            <!-- Interactive Nestor Q&A about this Essay -->
+            <div class="card-box p-4 space-y-2.5 border-blue-200 bg-blue-50/30">
+              <div class="flex items-center justify-between">
+                <h3 class="font-semibold text-sm text-[#1e3a5f]">Hỏi Nestor về bài văn này</h3>
+                <span class="text-[11px] text-slate-500">Trao đổi trực tiếp</span>
+              </div>
+              <div id="rev-chat-list" class="space-y-2 max-h-52 overflow-y-auto text-xs bg-white p-2.5 rounded-lg border border-slate-200">
+                <p class="text-slate-400">Bạn có thể hỏi Nestor: "Đoạn 2 có phải văn mẫu không?", "Kiểm tra lại năm xuất bản của tác phẩm trích dẫn...", v.v.</p>
+              </div>
+              <form id="rev-chat-form" class="flex gap-2">
+                <input id="rev-chat-input" type="text" placeholder="Đặt câu hỏi cho Nestor..." class="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                <button type="submit" id="btn-rev-chat-send" class="px-3 py-1.5 text-xs font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Hỏi</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: HỒ SƠ SINH VIÊN -->
+    <section id="tab-students" class="tab-panel hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-7 card-box p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-semibold text-base text-slate-800">Hồ sơ theo dõi sinh viên</h2>
+            <div class="flex items-center gap-2">
+              <input id="student-search" type="text" placeholder="Tìm theo tên hoặc MSV..." class="px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
+              <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                <input id="student-attention-filter" type="checkbox" class="rounded border-slate-300" />
+                <span>Chỉ hiện cần theo dõi kỹ</span>
+              </label>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-50 uppercase text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th class="px-3 py-2">MSV</th>
+                  <th class="px-3 py-2">Họ tên</th>
+                  <th class="px-3 py-2">Số bài</th>
+                  <th class="px-3 py-2">Điểm TB</th>
+                  <th class="px-3 py-2">Mức chú ý</th>
+                </tr>
+              </thead>
+              <tbody id="students-tbody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5 card-box p-4">
+          <div id="student-detail-empty" class="text-sm text-slate-500 text-center py-8">
+            Chọn một sinh viên bên trái để xem lịch sử văn phong &amp; nhận xét dài hạn.
+          </div>
+          <div id="student-detail-panel" class="hidden space-y-3">
+            <h3 id="st-det-name" class="font-bold text-base text-slate-900"></h3>
+            <p id="st-det-meta" class="text-xs text-slate-500"></p>
+            <div class="space-y-2 pt-2 border-t border-slate-200">
+              <label class="block text-xs font-medium text-slate-700">Mức độ chú ý</label>
+              <select id="st-det-attention" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg">
+                <option value="binh_thuong">Bình thường</option>
+                <option value="can_theo_doi_ky">Cần theo dõi kỹ</option>
+              </select>
+              <label class="block text-xs font-medium text-slate-700">Ghi chú dài hạn của giảng viên</label>
+              <textarea id="st-det-note" rows="3" class="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
+              <button id="btn-save-student-profile" class="px-4 py-1.5 text-xs font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Lưu hồ sơ sinh viên</button>
+            </div>
+            <div class="pt-2 border-t border-slate-200">
+              <h4 class="font-semibold text-xs text-slate-700 mb-2">Diễn tiến điểm &amp; Burstiness qua các đợt</h4>
+              <div id="st-det-history" class="space-y-2 max-h-72 overflow-y-auto"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: KHO BÀI MẪU -->
+    <section id="tab-samples" class="tab-panel hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-5 card-box p-4 space-y-3">
+          <h2 class="font-semibold text-base text-slate-800">Thêm bài mẫu chuẩn (Few-shot)</h2>
+          <form id="sample-form" class="space-y-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Tiêu đề bài mẫu *</label>
+              <input id="smp-title" type="text" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Cấp học</label>
+                <select id="smp-level" class="w-full px-2 py-2 text-sm border border-slate-300 rounded-lg">
+                  <option value="cu_nhan">Cử nhân</option>
+                  <option value="cao_hoc">Cao học</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Điểm chuẩn *</label>
+                <input id="smp-score" type="number" step="0.25" required value="9.0" class="w-full px-2 py-2 text-sm border border-slate-300 rounded-lg" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Tải .docx/.pdf (hoặc dán văn bản bên dưới)</label>
+              <input id="smp-file" type="file" accept=".docx,.pdf" class="w-full text-xs text-slate-600" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Nội dung bài mẫu</label>
+              <textarea id="smp-content" rows="5" class="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Nhận xét của giảng viên</label>
+              <textarea id="smp-comment" rows="3" class="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
+            </div>
+            <button type="submit" class="w-full py-2 text-sm font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Lưu vào Kho bài mẫu</button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-7 card-box p-4 space-y-3">
+          <h2 class="font-semibold text-base text-slate-800">Danh sách bài mẫu đã lưu</h2>
+          <div id="samples-list" class="space-y-3"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: TRÍ NHỚ GIẢNG VIÊN -->
+    <section id="tab-memory" class="tab-panel hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="lg:col-span-4 card-box p-4 space-y-3">
+          <h2 class="font-semibold text-base text-slate-800">Thêm quy tắc cho Nestor</h2>
+          <p class="text-xs text-slate-500">Quy tắc đang bật sẽ tự động nạp vào mọi lần Nestor chấm và nhận xét bài.</p>
+          <form id="memory-form" class="space-y-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Nhóm quy tắc</label>
+              <select id="mem-group" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg">
+                <option value="cham_diem">Chấm điểm chuyên môn</option>
+                <option value="check_ai">Phân tích Check AI</option>
+                <option value="trich_dan">Kiểm chứng trích dẫn</option>
+                <option value="chung">Chung</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">Nội dung chỉ dẫn *</label>
+              <textarea id="mem-content" rows="4" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"></textarea>
+            </div>
+            <button type="submit" class="w-full py-2 text-sm font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Thêm quy tắc</button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-8 card-box p-4 space-y-3">
+          <h2 class="font-semibold text-base text-slate-800">Danh sách quy tắc ghi nhớ</h2>
+          <div id="memory-list" class="space-y-2.5"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: BỘ NÃO & CÀI ĐẶT -->
+    <section id="tab-settings" class="tab-panel hidden">
+      <div class="max-w-4xl mx-auto space-y-5">
+        <div class="card-box p-6 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="font-bold text-lg text-slate-900">Cấu hình Bộ Não (Ưu tiên Internet + Dự phòng Cục bộ)</h2>
+              <p class="text-xs text-slate-500">Chuyển đổi linh hoạt giữa các máy tính và nguồn AI khác nhau.</p>
+            </div>
+            <button type="button" id="btn-test-brain" class="px-4 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-lg hover:bg-emerald-800">Kiểm tra kết nối Não đang chọn</button>
+          </div>
+          <div id="settings-test-result" class="hidden text-xs p-3 rounded-lg"></div>
+
+          <form id="settings-form" class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Chế độ chọn Não của Nestor</label>
+              <select id="set-brain-mode" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg">
+                <option value="auto_online_first">Tự động (Ưu tiên Internet: Gemini &rarr; Cloud API &rarr; Não Cục bộ GGUF)</option>
+                <option value="gemini">Chỉ dùng Google Gemini (+ Search Grounding)</option>
+                <option value="openai_compat">Chỉ dùng Cloud API chuẩn OpenAI (OpenAI / OpenRouter / DeepSeek / Groq)</option>
+                <option value="local_gguf">Chỉ dùng Não Cục bộ Offline (GGUF llama-server / Ollama)</option>
+              </select>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <!-- Gemini Box -->
+              <div class="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                <h3 class="font-semibold text-sm text-[#1e3a5f]">1. Não Google Gemini (Khuyên dùng khi có mạng)</h3>
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Gemini API Key <span id="set-gemini-key-status" class="text-slate-500"></span></label>
+                  <input id="set-gemini-key" type="password" placeholder="Nhập API key mới (để trống nếu giữ nguyên)" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white" />
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Model mặc định</label>
+                    <input id="set-gemini-default" type="text" list="gemini-models-list" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Model mạnh (Cao học)</label>
+                    <input id="set-gemini-strong" type="text" list="gemini-models-list" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                  </div>
+                </div>
+                <datalist id="gemini-models-list">
+                  <option value="gemini-2.5-flash"></option>
+                  <option value="gemini-2.5-pro"></option>
+                  <option value="gemini-2.5-flash-lite"></option>
+                </datalist>
+              </div>
+
+              <!-- OpenAI Compatible Box -->
+              <div class="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                <h3 class="font-semibold text-sm text-slate-800">2. Não Cloud API chuẩn OpenAI (Tuỳ chọn)</h3>
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Base URL</label>
+                  <input id="set-openai-url" type="text" placeholder="https://api.openai.com/v1" class="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">API Key <span id="set-openai-key-status" class="text-slate-500"></span></label>
+                  <input id="set-openai-key" type="password" placeholder="sk-... (để trống nếu giữ nguyên)" class="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Model thường</label>
+                    <input id="set-openai-model" type="text" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Model mạnh</label>
+                    <input id="set-openai-strong" type="text" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="space-y-2 pt-1">
+              <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input id="set-web-grounding" type="checkbox" class="rounded border-slate-300" />
+                <span><strong>Ưu tiên kiểm chứng qua Internet</strong> (Google Search Grounding với Gemini, hoặc tra cứu Wikipedia/Web tự động cho Cloud API &amp; Não Cục bộ)</span>
+              </label>
+              <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input id="set-strong-cao-hoc" type="checkbox" class="rounded border-slate-300" />
+                <span>Tự động chuyển sang Model mạnh cho các bài cấp <strong>Cao học</strong></span>
+              </label>
+              <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input id="set-strong-high-risk" type="checkbox" class="rounded border-slate-300" />
+                <span>Tự động chuyển sang Model mạnh khi phát hiện <strong>Nhảy vọt phong độ</strong> hoặc rủi ro Lớp 1 cao</span>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-3 gap-3">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Thang điểm mặc định</label>
+                <input id="set-scale" type="number" step="0.5" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Làm tròn mặc định</label>
+                <input id="set-rounding" type="number" step="0.05" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Số luồng chấm</label>
+                <input id="set-concurrency" type="number" min="1" max="4" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
+              </div>
+            </div>
+
+            <button type="submit" class="px-5 py-2 text-sm font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Lưu cấu hình</button>
+          </form>
+        </div>
+
+        <!-- Local Brain Management (same spirit as Krishna's multi-tier model picker) -->
+        <div class="card-box p-6 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="font-bold text-base text-slate-900">3. Kho Não Cục Bộ (GGUF Offline — Chạy trên mọi máy Windows)</h3>
+              <p class="text-xs text-slate-500">Chọn model phù hợp cấu hình máy khi mang Nestor sang máy khác hoặc khi mất mạng.</p>
+            </div>
+            <span id="local-runtime-badge" class="text-xs px-2.5 py-1 rounded bg-slate-100 text-slate-700"></span>
+          </div>
+          <div id="download-progress-box" class="hidden p-3 rounded-lg bg-blue-50 border border-blue-200 space-y-1.5 text-xs">
+            <div class="flex justify-between font-medium text-blue-900">
+              <span id="dl-status-text">Đang tải...</span>
+              <span id="dl-pct-text">0%</span>
+            </div>
+            <div class="w-full bg-blue-200 rounded-full h-2 overflow-hidden">
+              <div id="dl-bar" class="bg-blue-700 h-2 transition-all" style="width: 0%"></div>
+            </div>
+          </div>
+          <div id="local-catalog-list" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Quick Brain Switcher ("Chọn Não") -->
+  <div id="brain-modal" class="hidden fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl max-w-xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-base text-slate-900">Chọn Bộ Não cho Nestor</h3>
+        <button id="btn-close-brain-modal" class="px-2 py-1 text-xs border border-slate-300 rounded-lg">Đóng</button>
+      </div>
+      <div id="brain-modal-status" class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1"></div>
+      <div class="space-y-2">
+        <label class="block text-xs font-semibold text-slate-700">Chuyển nhanh chế độ ưu tiên</label>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <button data-quick-mode="auto_online_first" class="quick-mode-btn p-2.5 rounded-lg border text-left hover:bg-slate-50">
+            <div class="font-bold text-[#1e3a5f]">Ưu tiên Internet (Tự động)</div>
+            <div class="text-slate-500">Gemini &rarr; Cloud API &rarr; Cục bộ</div>
+          </button>
+          <button data-quick-mode="gemini" class="quick-mode-btn p-2.5 rounded-lg border text-left hover:bg-slate-50">
+            <div class="font-bold text-slate-800">Google Gemini</div>
+            <div class="text-slate-500">Kèm Google Search Grounding</div>
+          </button>
+          <button data-quick-mode="openai_compat" class="quick-mode-btn p-2.5 rounded-lg border text-left hover:bg-slate-50">
+            <div class="font-bold text-slate-800">Cloud API (OpenAI/OpenRouter)</div>
+            <div class="text-slate-500">Kèm Web Literature Fact-Check</div>
+          </button>
+          <button data-quick-mode="local_gguf" class="quick-mode-btn p-2.5 rounded-lg border text-left hover:bg-slate-50">
+            <div class="font-bold text-slate-800">Não Cục bộ GGUF</div>
+            <div class="text-slate-500">Chạy thẳng trên máy (GPU/CPU)</div>
+          </button>
+        </div>
+      </div>
+      <div class="space-y-2 pt-2 border-t border-slate-200">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold text-slate-700">Model Cục bộ đã cài / Tải thêm</span>
+          <button id="btn-goto-brain-settings" class="text-xs text-blue-700 underline">Mở cài đặt API Key chi tiết</button>
+        </div>
+        <div id="brain-modal-models" class="space-y-2 text-xs"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Quick Edit Student Metadata -->
+  <div id="meta-modal" class="hidden fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl max-w-md w-full p-5 space-y-3 shadow-xl">
+      <h3 class="font-bold text-base text-slate-900">Bổ sung / Chỉnh sửa thông tin sinh viên</h3>
+      <form id="meta-modal-form" class="space-y-3">
+        <input type="hidden" id="mm-sub-id" />
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Họ và tên *</label>
+          <input id="mm-ho-ten" type="text" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Mã sinh viên (MSV) *</label>
+          <input id="mm-msv" type="text" required class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Chuyên ngành</label>
+          <input id="mm-nganh" type="text" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Ngày sinh (DOB)</label>
+          <input id="mm-dob" type="text" placeholder="DD/MM/YYYY" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" id="btn-mm-cancel" class="px-3 py-1.5 text-sm border border-slate-300 rounded-lg">Hủy</button>
+          <button type="submit" class="px-4 py-1.5 text-sm font-medium bg-[#1e3a5f] text-white rounded-lg">Lưu thông tin</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium text-white bg-slate-900 toast-enter"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
