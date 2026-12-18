@@ -90,10 +90,20 @@ def init_db(db_target: str | None = None) -> None:
     with get_conn(target) as conn:
         conn.executescript(
             """
+            CREATE TABLE IF NOT EXISTS student_classes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ten_lop TEXT NOT NULL UNIQUE,
+                mo_ta TEXT DEFAULT '',
+                auto_created INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT,
+                updated_at TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS students (
                 msv TEXT PRIMARY KEY,
                 ho_ten TEXT NOT NULL DEFAULT '',
                 chuyen_nganh TEXT DEFAULT '',
+                lop_hoc TEXT DEFAULT '',
                 dob TEXT DEFAULT '',
                 muc_do_chu_y TEXT NOT NULL DEFAULT 'binh_thuong',
                 ghi_chu_giang_vien TEXT DEFAULT '',
@@ -105,6 +115,7 @@ def init_db(db_target: str | None = None) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 tieu_de TEXT NOT NULL,
                 cap_hoc TEXT NOT NULL DEFAULT 'cu_nhan',
+                lop_hoc TEXT DEFAULT '',
                 de_bai TEXT NOT NULL DEFAULT '',
                 yeu_cau_va_rubric TEXT NOT NULL DEFAULT '',
                 thang_diem REAL NOT NULL DEFAULT 10.0,
@@ -142,7 +153,11 @@ def init_db(db_target: str | None = None) -> None:
                 diem_so REAL,
                 rubric_breakdown_json TEXT DEFAULT '[]',
                 common_errors_json TEXT DEFAULT '[]',
+                diem_manh_json TEXT DEFAULT '[]',
+                diem_can_cai_thien_json TEXT DEFAULT '[]',
+                goi_y_sua_bai_json TEXT DEFAULT '[]',
                 nhan_xet_chi_tiet TEXT DEFAULT '',
+                nhan_xet_gui_sinh_vien TEXT DEFAULT '',
                 citation_checks_json TEXT DEFAULT '[]',
                 ai_risk_level TEXT DEFAULT 'Chưa chấm',
                 ai_flagged_passages_json TEXT DEFAULT '[]',
@@ -206,6 +221,58 @@ def init_db(db_target: str | None = None) -> None:
                 (k, str(v)),
             )
 
+        # Safe column migrations for existing databases
+        sub_cols = {row["name"] for row in conn.execute("PRAGMA table_info(submissions)").fetchall()}
+        migrations = [
+            ("diem_manh_json", "TEXT DEFAULT '[]'"),
+            ("diem_can_cai_thien_json", "TEXT DEFAULT '[]'"),
+            ("goi_y_sua_bai_json", "TEXT DEFAULT '[]'"),
+            ("nhan_xet_gui_sinh_vien", "TEXT DEFAULT ''"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in sub_cols:
+                conn.execute(f"ALTER TABLE submissions ADD COLUMN {col_name} {col_def}")
+
+        st_cols = {row["name"] for row in conn.execute("PRAGMA table_info(students)").fetchall()}
+        if "lop_hoc" not in st_cols:
+            conn.execute("ALTER TABLE students ADD COLUMN lop_hoc TEXT DEFAULT ''")
+
+        asg_cols = {row["name"] for row in conn.execute("PRAGMA table_info(assignments)").fetchall()}
+        if "lop_hoc" not in asg_cols:
+            conn.execute("ALTER TABLE assignments ADD COLUMN lop_hoc TEXT DEFAULT ''")
+
+        # Auto-migrate deprecated Gemini model names in existing app_settings
+        deprecated_default = {"gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-flash-8b"}
+        deprecated_strong = {"gemini-2.5-pro", "gemini-1.5-pro", "gemini-2.0-pro-exp"}
+        row_def = conn.execute("SELECT value FROM app_settings WHERE key = 'gemini_default_model'").fetchone()
+        if row_def and row_def["value"] in deprecated_default:
+            conn.execute(
+                "UPDATE app_settings SET value = ? WHERE key = 'gemini_default_model'",
+                (defaults["gemini_default_model"],),
+            )
+        row_str = conn.execute("SELECT value FROM app_settings WHERE key = 'gemini_strong_model'").fetchone()
+        if row_str and row_str["value"] in deprecated_strong:
+            conn.execute(
+                "UPDATE app_settings SET value = ? WHERE key = 'gemini_strong_model'",
+                (defaults["gemini_strong_model"],),
+            )
+
+        # Recover any submissions left stuck in 'grading' after a previous crash or restart
+        conn.execute(
+            "UPDATE submissions SET status = 'pending', updated_at = ? WHERE status = 'grading'",
+            (now_iso(),),
+        )
+        # Clear any stale longitudinal anomaly flags on ungraded/errored submissions
+        conn.execute(
+            "UPDATE submissions SET anomaly_flag = 0, anomaly_reason = '', strict_mode_used = 0 WHERE status != 'completed' AND anomaly_flag != 0"
+        )
+
+        # Heal legacy corrupted student/submission metadata (e.g. broken PDF spaces or missing filename names)
+        try:
+            resync_all_metadata(conn)
+        except Exception:
+            pass
+
 
 def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
@@ -249,6 +316,134 @@ def save_settings(conn: sqlite3.Connection, updates: dict[str, Any]) -> dict[str
     return load_settings(conn)
 
 
+# ---------------- Student Classes (Portfolios) ----------------
+
+def ensure_student_class(
+    conn: sqlite3.Connection,
+    ten_lop: str,
+    mo_ta: str = "",
+    auto_created: bool = True,
+) -> dict[str, Any] | None:
+    clean = " ".join((ten_lop or "").strip().split())
+    if not clean:
+        return None
+    ts = now_iso()
+    existing = conn.execute("SELECT * FROM student_classes WHERE ten_lop = ?", (clean,)).fetchone()
+    if existing is None:
+        conn.execute(
+            """
+            INSERT INTO student_classes (ten_lop, mo_ta, auto_created, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (clean, (mo_ta or "").strip(), 1 if auto_created else 0, ts, ts),
+        )
+    elif not auto_created:
+        new_desc = (mo_ta or "").strip() if mo_ta else existing["mo_ta"]
+        conn.execute(
+            "UPDATE student_classes SET auto_created = 0, mo_ta = ?, updated_at = ? WHERE id = ?",
+            (new_desc, ts, existing["id"]),
+        )
+    return _row_to_dict(conn.execute("SELECT * FROM student_classes WHERE ten_lop = ?", (clean,)).fetchone())
+
+
+def list_student_classes(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    distinct_rows = conn.execute(
+        "SELECT DISTINCT TRIM(lop_hoc) AS lop FROM students WHERE TRIM(COALESCE(lop_hoc, '')) != ''"
+    ).fetchall()
+    for r in distinct_rows:
+        ensure_student_class(conn, r["lop"], auto_created=True)
+
+    rows = conn.execute(
+        """
+        SELECT c.*,
+               COUNT(DISTINCT s.msv) AS student_count,
+               SUM(CASE WHEN s.muc_do_chu_y = 'can_theo_doi_ky' THEN 1 ELSE 0 END) AS attention_count,
+               AVG(CASE WHEN sub.diem_so IS NOT NULL THEN sub.diem_so END) AS avg_score
+        FROM student_classes c
+        LEFT JOIN students s ON TRIM(COALESCE(s.lop_hoc, '')) = c.ten_lop
+        LEFT JOIN submissions sub ON sub.msv = s.msv
+        GROUP BY c.id
+        ORDER BY student_count DESC, c.ten_lop ASC
+        """
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_student_classes_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    classes = list_student_classes(conn)
+    total_students = int(conn.execute("SELECT COUNT(*) FROM students").fetchone()[0])
+    unassigned_count = int(
+        conn.execute("SELECT COUNT(*) FROM students WHERE TRIM(COALESCE(lop_hoc, '')) = ''").fetchone()[0]
+    )
+    return {
+        "classes": classes,
+        "total_students": total_students,
+        "unassigned_count": unassigned_count,
+    }
+
+
+def create_student_class(conn: sqlite3.Connection, ten_lop: str, mo_ta: str = "") -> dict[str, Any]:
+    clean = " ".join((ten_lop or "").strip().split())
+    if not clean:
+        raise ValueError("Tên lớp không được để trống.")
+    res = ensure_student_class(conn, clean, mo_ta=mo_ta, auto_created=False)
+    assert res is not None
+    return res
+
+
+def update_student_class(
+    conn: sqlite3.Connection,
+    class_id: int,
+    ten_lop: str | None = None,
+    mo_ta: str | None = None,
+) -> dict[str, Any] | None:
+    existing = conn.execute("SELECT * FROM student_classes WHERE id = ?", (class_id,)).fetchone()
+    if existing is None:
+        return None
+    old_name = existing["ten_lop"]
+    new_name = " ".join((ten_lop if ten_lop is not None else old_name).strip().split())
+    if not new_name:
+        raise ValueError("Tên lớp không được để trống.")
+    new_desc = (mo_ta if mo_ta is not None else existing["mo_ta"] or "").strip()
+    ts = now_iso()
+    conn.execute(
+        "UPDATE student_classes SET ten_lop = ?, mo_ta = ?, auto_created = 0, updated_at = ? WHERE id = ?",
+        (new_name, new_desc, ts, class_id),
+    )
+    if new_name != old_name:
+        conn.execute("UPDATE students SET lop_hoc = ?, updated_at = ? WHERE lop_hoc = ?", (new_name, ts, old_name))
+        conn.execute("UPDATE assignments SET lop_hoc = ? WHERE lop_hoc = ?", (new_name, old_name))
+    return _row_to_dict(conn.execute("SELECT * FROM student_classes WHERE id = ?", (class_id,)).fetchone())
+
+
+def delete_student_class(conn: sqlite3.Connection, class_id: int) -> dict[str, Any] | None:
+    existing = conn.execute("SELECT * FROM student_classes WHERE id = ?", (class_id,)).fetchone()
+    if existing is None:
+        return None
+    name = existing["ten_lop"]
+    ts = now_iso()
+    conn.execute("UPDATE students SET lop_hoc = '', updated_at = ? WHERE lop_hoc = ?", (ts, name))
+    conn.execute("UPDATE assignments SET lop_hoc = '' WHERE lop_hoc = ?", (name,))
+    conn.execute("DELETE FROM student_classes WHERE id = ?", (class_id,))
+    return {"deleted_class_id": class_id, "ten_lop": name}
+
+
+def bulk_assign_students_class(conn: sqlite3.Connection, msvs: list[str], lop_hoc: str) -> int:
+    clean_msvs = [str(m).strip() for m in (msvs or []) if str(m).strip()]
+    if not clean_msvs:
+        return 0
+    clean_class = " ".join((lop_hoc or "").strip().split())
+    if clean_class:
+        ensure_student_class(conn, clean_class, auto_created=False)
+    ts = now_iso()
+    placeholders = ",".join("?" for _ in clean_msvs)
+    cur = conn.execute(
+        f"UPDATE students SET lop_hoc = ?, updated_at = ? WHERE msv IN ({placeholders})",
+        tuple([clean_class, ts] + clean_msvs),
+    )
+    return int(cur.rowcount or 0)
+
+
 # ---------------- Students ----------------
 
 def upsert_student(
@@ -259,22 +454,34 @@ def upsert_student(
     dob: str = "",
     muc_do_chu_y: str | None = None,
     ghi_chu_giang_vien: str | None = None,
+    lop_hoc: str | None = None,
 ) -> dict[str, Any] | None:
+    from app.services.metadata_extractor import normalize_class_name
+
     clean_msv = (msv or "").strip()
     if not clean_msv:
         return None
     ts = now_iso()
     existing = conn.execute("SELECT * FROM students WHERE msv = ?", (clean_msv,)).fetchone()
+    derived_class = normalize_class_name(chuyen_nganh)
     if existing is None:
+        init_class = (
+            " ".join(lop_hoc.strip().split())
+            if lop_hoc is not None
+            else derived_class
+        )
+        if init_class:
+            ensure_student_class(conn, init_class, auto_created=(lop_hoc is None))
         conn.execute(
             """
-            INSERT INTO students (msv, ho_ten, chuyen_nganh, dob, muc_do_chu_y, ghi_chu_giang_vien, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO students (msv, ho_ten, chuyen_nganh, lop_hoc, dob, muc_do_chu_y, ghi_chu_giang_vien, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 clean_msv,
                 (ho_ten or "").strip(),
                 (chuyen_nganh or "").strip(),
+                init_class,
                 (dob or "").strip(),
                 muc_do_chu_y or "binh_thuong",
                 ghi_chu_giang_vien or "",
@@ -288,13 +495,22 @@ def upsert_student(
         new_dob = (dob or "").strip() or existing["dob"]
         new_muc_do = muc_do_chu_y if muc_do_chu_y is not None else existing["muc_do_chu_y"]
         new_ghi_chu = ghi_chu_giang_vien if ghi_chu_giang_vien is not None else existing["ghi_chu_giang_vien"]
+        if lop_hoc is not None:
+            new_lop = " ".join(lop_hoc.strip().split())
+            if new_lop:
+                ensure_student_class(conn, new_lop, auto_created=False)
+        else:
+            existing_lop = (existing["lop_hoc"] or "").strip()
+            new_lop = existing_lop or derived_class
+            if new_lop and not existing_lop:
+                ensure_student_class(conn, new_lop, auto_created=True)
         conn.execute(
             """
             UPDATE students
-            SET ho_ten = ?, chuyen_nganh = ?, dob = ?, muc_do_chu_y = ?, ghi_chu_giang_vien = ?, updated_at = ?
+            SET ho_ten = ?, chuyen_nganh = ?, lop_hoc = ?, dob = ?, muc_do_chu_y = ?, ghi_chu_giang_vien = ?, updated_at = ?
             WHERE msv = ?
             """,
-            (new_ho_ten, new_chuyen_nganh, new_dob, new_muc_do, new_ghi_chu, ts, clean_msv),
+            (new_ho_ten, new_chuyen_nganh, new_lop, new_dob, new_muc_do, new_ghi_chu, ts, clean_msv),
         )
     return _row_to_dict(conn.execute("SELECT * FROM students WHERE msv = ?", (clean_msv,)).fetchone())
 
@@ -315,7 +531,12 @@ def find_student_by_name(conn: sqlite3.Connection, ho_ten: str) -> dict[str, Any
     return None
 
 
-def list_students(conn: sqlite3.Connection, search: str = "", attention_only: bool = False) -> list[dict[str, Any]]:
+def list_students(
+    conn: sqlite3.Connection,
+    search: str = "",
+    attention_only: bool = False,
+    lop_hoc: str | None = None,
+) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT s.*,
@@ -331,12 +552,20 @@ def list_students(conn: sqlite3.Connection, search: str = "", attention_only: bo
     ).fetchall()
     result = []
     q = normalize_name(search)
+    cls_filter = (lop_hoc or "").strip()
     for r in rows:
         item = dict(r)
+        st_cls = (item.get("lop_hoc") or "").strip()
+        if cls_filter and cls_filter != "__all__":
+            if cls_filter == "__unassigned__":
+                if st_cls:
+                    continue
+            elif st_cls != cls_filter:
+                continue
         if attention_only and item["muc_do_chu_y"] != "can_theo_doi_ky":
             continue
         if q:
-            hay = f"{item['msv']} {item['ho_ten']} {item['chuyen_nganh']}".lower()
+            hay = f"{item['msv']} {item['ho_ten']} {item['chuyen_nganh']} {st_cls}".lower()
             if q not in hay:
                 continue
         result.append(item)
@@ -385,14 +614,18 @@ def parse_assignment_row(row: sqlite3.Row | dict[str, Any] | None) -> dict[str, 
 
 def create_assignment(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
     ts = now_iso()
+    lop_hoc = " ".join((data.get("lop_hoc") or "").strip().split())
+    if lop_hoc:
+        ensure_student_class(conn, lop_hoc, auto_created=False)
     cur = conn.execute(
         """
-        INSERT INTO assignments (tieu_de, cap_hoc, de_bai, yeu_cau_va_rubric, thang_diem, buoc_lam_tron, sample_ids_json, ngay_tao)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO assignments (tieu_de, cap_hoc, lop_hoc, de_bai, yeu_cau_va_rubric, thang_diem, buoc_lam_tron, sample_ids_json, ngay_tao)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             data["tieu_de"].strip(),
             data.get("cap_hoc", "cu_nhan"),
+            lop_hoc,
             data.get("de_bai", ""),
             data.get("yeu_cau_va_rubric", ""),
             float(data.get("thang_diem", 10.0)),
@@ -431,9 +664,14 @@ def update_assignment(conn: sqlite3.Connection, assignment_id: int, updates: dic
     existing = get_assignment(conn, assignment_id)
     if existing is None:
         return None
+    lop_val = updates.get("lop_hoc", existing.get("lop_hoc", ""))
+    lop_hoc = " ".join((lop_val or "").strip().split())
+    if lop_hoc:
+        ensure_student_class(conn, lop_hoc, auto_created=False)
     merged = {
         "tieu_de": updates.get("tieu_de", existing["tieu_de"]),
         "cap_hoc": updates.get("cap_hoc", existing["cap_hoc"]),
+        "lop_hoc": lop_hoc,
         "de_bai": updates.get("de_bai", existing["de_bai"]),
         "yeu_cau_va_rubric": updates.get("yeu_cau_va_rubric", existing["yeu_cau_va_rubric"]),
         "thang_diem": float(updates.get("thang_diem", existing["thang_diem"])),
@@ -443,12 +681,13 @@ def update_assignment(conn: sqlite3.Connection, assignment_id: int, updates: dic
     conn.execute(
         """
         UPDATE assignments
-        SET tieu_de = ?, cap_hoc = ?, de_bai = ?, yeu_cau_va_rubric = ?, thang_diem = ?, buoc_lam_tron = ?, sample_ids_json = ?
+        SET tieu_de = ?, cap_hoc = ?, lop_hoc = ?, de_bai = ?, yeu_cau_va_rubric = ?, thang_diem = ?, buoc_lam_tron = ?, sample_ids_json = ?
         WHERE id = ?
         """,
         (
             merged["tieu_de"],
             merged["cap_hoc"],
+            merged["lop_hoc"],
             merged["de_bai"],
             merged["yeu_cau_va_rubric"],
             merged["thang_diem"],
@@ -460,6 +699,259 @@ def update_assignment(conn: sqlite3.Connection, assignment_id: int, updates: dic
     return get_assignment(conn, assignment_id)
 
 
+def _prune_orphan_students(conn: sqlite3.Connection) -> int:
+    cur = conn.execute(
+        """
+        DELETE FROM students
+        WHERE msv NOT IN (
+            SELECT DISTINCT msv FROM submissions
+            WHERE msv IS NOT NULL AND TRIM(msv) != ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        DELETE FROM student_classes
+        WHERE auto_created = 1
+          AND ten_lop NOT IN (SELECT DISTINCT TRIM(lop_hoc) FROM students WHERE TRIM(COALESCE(lop_hoc, '')) != '')
+          AND ten_lop NOT IN (SELECT DISTINCT TRIM(lop_hoc) FROM assignments WHERE TRIM(COALESCE(lop_hoc, '')) != '')
+        """
+    )
+    return int(cur.rowcount or 0)
+
+
+def delete_all_assignments(conn: sqlite3.Connection) -> dict[str, int]:
+    asg_count = int(conn.execute("SELECT COUNT(*) FROM assignments").fetchone()[0])
+    sub_count = int(conn.execute("SELECT COUNT(*) FROM submissions").fetchone()[0])
+    conn.execute("DELETE FROM nestor_chats")
+    conn.execute("DELETE FROM submissions")
+    conn.execute("DELETE FROM assignments")
+    pruned = _prune_orphan_students(conn)
+    return {
+        "deleted_assignments": asg_count,
+        "deleted_submissions": sub_count,
+        "pruned_students": pruned,
+    }
+
+
+def delete_assignment(conn: sqlite3.Connection, assignment_id: int) -> dict[str, int] | None:
+    if get_assignment(conn, assignment_id) is None:
+        return None
+    conn.execute(
+        "DELETE FROM nestor_chats WHERE submission_id IN (SELECT id FROM submissions WHERE assignment_id = ?)",
+        (assignment_id,),
+    )
+    sub_cur = conn.execute("DELETE FROM submissions WHERE assignment_id = ?", (assignment_id,))
+    deleted_submissions = int(sub_cur.rowcount or 0)
+    conn.execute("DELETE FROM assignments WHERE id = ?", (assignment_id,))
+    pruned = _prune_orphan_students(conn)
+    return {
+        "deleted_assignment_id": assignment_id,
+        "deleted_submissions": deleted_submissions,
+        "pruned_students": pruned,
+    }
+
+
+def delete_submission(conn: sqlite3.Connection, submission_id: int) -> dict[str, int] | None:
+    if get_submission(conn, submission_id) is None:
+        return None
+    conn.execute("DELETE FROM nestor_chats WHERE submission_id = ?", (submission_id,))
+    conn.execute("DELETE FROM submissions WHERE id = ?", (submission_id,))
+    pruned = _prune_orphan_students(conn)
+    return {
+        "deleted_submission_id": submission_id,
+        "pruned_students": pruned,
+    }
+
+
+def resync_all_metadata(conn: sqlite3.Connection, assignment_id: int | None = None) -> dict[str, int]:
+    from app.services.metadata_extractor import (
+        _normalize_person_name_case,
+        _repair_pdf_spaced_vietnamese,
+        extract_student_metadata,
+        has_broken_vi_spacing,
+        is_plausible_person_name,
+    )
+
+    if assignment_id is not None:
+        rows = conn.execute(
+            "SELECT * FROM submissions WHERE assignment_id = ? ORDER BY id ASC",
+            (assignment_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM submissions ORDER BY id ASC").fetchall()
+
+    updated_submissions = 0
+    ts = now_iso()
+
+    for row in rows:
+        sub = dict(row)
+        meta = extract_student_metadata(sub.get("raw_text", ""), sub.get("source_name", ""))
+        cur_name = (sub.get("extracted_ho_ten") or "").strip()
+        cur_msv = (sub.get("msv") or sub.get("extracted_msv") or "").strip()
+        cur_major = (sub.get("extracted_chuyen_nganh") or "").strip()
+        cur_dob = (sub.get("extracted_dob") or "").strip()
+
+        extracted_name = (meta.get("extracted_ho_ten") or "").strip()
+        new_name = cur_name
+        if extracted_name:
+            cur_bad = (
+                not cur_name
+                or not is_plausible_person_name(cur_name)
+                or has_broken_vi_spacing(cur_name)
+                or "  " in cur_name
+                or (
+                    extracted_name.replace(" ", "").lower() == cur_name.replace(" ", "").lower()
+                    and extracted_name != cur_name
+                )
+                or (_normalize_person_name_case(cur_name) != cur_name)
+            )
+            if cur_bad:
+                new_name = extracted_name
+        elif cur_name and has_broken_vi_spacing(cur_name):
+            repaired = _normalize_person_name_case(_repair_pdf_spaced_vietnamese(cur_name))
+            if is_plausible_person_name(repaired):
+                new_name = repaired
+
+        new_msv = cur_msv or (meta.get("extracted_msv") or "").strip()
+        new_major = cur_major or (meta.get("extracted_chuyen_nganh") or "").strip()
+        new_dob = cur_dob or (meta.get("extracted_dob") or "").strip()
+        still_missing = 1 if (not new_name or not new_msv) else 0
+
+        if (
+            new_name != cur_name
+            or new_msv != cur_msv
+            or new_major != cur_major
+            or new_dob != cur_dob
+            or still_missing != int(sub.get("metadata_missing") or 0)
+            or (new_msv and (sub.get("msv") or "") != new_msv)
+        ):
+            updated_submissions += 1
+            if new_msv:
+                existing_st = get_student(conn, new_msv)
+                st_name = new_name
+                if existing_st and existing_st.get("ho_ten"):
+                    ex_name = existing_st["ho_ten"].strip()
+                    if (
+                        is_plausible_person_name(ex_name)
+                        and not has_broken_vi_spacing(ex_name)
+                        and _normalize_person_name_case(ex_name) == ex_name
+                    ):
+                        st_name = ex_name
+                upsert_student(
+                    conn,
+                    msv=new_msv,
+                    ho_ten=st_name,
+                    chuyen_nganh=new_major,
+                    dob=new_dob,
+                )
+            conn.execute(
+                """
+                UPDATE submissions
+                SET msv = ?, extracted_ho_ten = ?, extracted_msv = ?,
+                    extracted_chuyen_nganh = ?, extracted_dob = ?,
+                    metadata_missing = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_msv or None,
+                    new_name,
+                    new_msv,
+                    new_major,
+                    new_dob,
+                    still_missing,
+                    ts,
+                    sub["id"],
+                ),
+            )
+
+    # Also heal any student rows whose own ho_ten is missing, broken, or ALL-CAPS
+    updated_students = 0
+    student_rows = conn.execute("SELECT * FROM students").fetchall()
+    for st_row in student_rows:
+        st = dict(st_row)
+        msv = st["msv"]
+        cur_st_name = (st.get("ho_ten") or "").strip()
+        needs_fix = (
+            not cur_st_name
+            or not is_plausible_person_name(cur_st_name)
+            or has_broken_vi_spacing(cur_st_name)
+            or "  " in cur_st_name
+            or _normalize_person_name_case(cur_st_name) != cur_st_name
+        )
+        if not needs_fix:
+            continue
+
+        best_name = ""
+        linked_subs = conn.execute(
+            "SELECT extracted_ho_ten, source_name, raw_text FROM submissions WHERE msv = ? ORDER BY id DESC",
+            (msv,),
+        ).fetchall()
+        for lsub in linked_subs:
+            cand = (lsub["extracted_ho_ten"] or "").strip()
+            if cand and is_plausible_person_name(cand) and not has_broken_vi_spacing(cand):
+                best_name = _normalize_person_name_case(cand)
+                break
+            meta = extract_student_metadata(lsub["raw_text"] or "", lsub["source_name"] or "")
+            if meta.get("extracted_ho_ten"):
+                best_name = meta["extracted_ho_ten"]
+                break
+
+        if not best_name and cur_st_name:
+            repaired = _normalize_person_name_case(_repair_pdf_spaced_vietnamese(cur_st_name))
+            if is_plausible_person_name(repaired):
+                best_name = repaired
+
+        if best_name and best_name != cur_st_name:
+            conn.execute(
+                "UPDATE students SET ho_ten = ?, updated_at = ? WHERE msv = ?",
+                (best_name, ts, msv),
+            )
+            updated_students += 1
+
+    # Backfill student class (lop_hoc) when empty from assignment class or normalized major
+    from app.services.metadata_extractor import normalize_class_name
+
+    unclassed_rows = conn.execute(
+        "SELECT msv, chuyen_nganh FROM students WHERE TRIM(COALESCE(lop_hoc, '')) = ''"
+    ).fetchall()
+    for ust in unclassed_rows:
+        msv = ust["msv"]
+        inferred_class = ""
+        asg_cls_row = conn.execute(
+            """
+            SELECT a.lop_hoc, sub.extracted_chuyen_nganh
+            FROM submissions sub
+            JOIN assignments a ON a.id = sub.assignment_id
+            WHERE sub.msv = ?
+            ORDER BY sub.id DESC
+            """,
+            (msv,),
+        ).fetchall()
+        for r in asg_cls_row:
+            a_cls = (r["lop_hoc"] or "").strip()
+            if a_cls:
+                inferred_class = a_cls
+                break
+            c_norm = normalize_class_name(r["extracted_chuyen_nganh"] or "")
+            if c_norm:
+                inferred_class = c_norm
+                break
+        if not inferred_class:
+            inferred_class = normalize_class_name(ust["chuyen_nganh"] or "")
+        if inferred_class:
+            ensure_student_class(conn, inferred_class, auto_created=True)
+            conn.execute(
+                "UPDATE students SET lop_hoc = ?, updated_at = ? WHERE msv = ?",
+                (inferred_class, ts, msv),
+            )
+
+    return {
+        "updated_submissions": updated_submissions,
+        "updated_students": updated_students,
+    }
+
+
 # ---------------- Submissions ----------------
 
 def parse_submission_row(row: sqlite3.Row | dict[str, Any] | None) -> dict[str, Any] | None:
@@ -469,6 +961,9 @@ def parse_submission_row(row: sqlite3.Row | dict[str, Any] | None) -> dict[str, 
     d["layer1_metrics"] = _safe_json_loads(d.get("layer1_metrics_json"), {})
     d["rubric_breakdown"] = _safe_json_loads(d.get("rubric_breakdown_json"), [])
     d["common_errors"] = _safe_json_loads(d.get("common_errors_json"), [])
+    d["diem_manh"] = _safe_json_loads(d.get("diem_manh_json"), [])
+    d["diem_can_cai_thien"] = _safe_json_loads(d.get("diem_can_cai_thien_json"), [])
+    d["goi_y_sua_bai"] = _safe_json_loads(d.get("goi_y_sua_bai_json"), [])
     d["citation_checks"] = _safe_json_loads(d.get("citation_checks_json"), [])
     d["ai_flagged_passages"] = _safe_json_loads(d.get("ai_flagged_passages_json"), [])
     d["oral_questions"] = _safe_json_loads(d.get("oral_questions_json"), [])
@@ -477,15 +972,21 @@ def parse_submission_row(row: sqlite3.Row | dict[str, Any] | None) -> dict[str, 
 
 
 def create_submission(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    from app.services.metadata_extractor import normalize_class_name
+
     ts = now_iso()
     msv = (payload.get("msv") or payload.get("extracted_msv") or "").strip() or None
     if msv:
+        asg = get_assignment(conn, int(payload["assignment_id"]))
+        asg_class = (asg.get("lop_hoc") or "").strip() if asg else ""
+        derived_class = asg_class or normalize_class_name(payload.get("extracted_chuyen_nganh", ""))
         upsert_student(
             conn,
             msv=msv,
             ho_ten=payload.get("extracted_ho_ten", ""),
             chuyen_nganh=payload.get("extracted_chuyen_nganh", ""),
             dob=payload.get("extracted_dob", ""),
+            lop_hoc=derived_class if asg_class else None,
         )
     cur = conn.execute(
         """
@@ -570,6 +1071,9 @@ def update_submission_fields(conn: sqlite3.Connection, submission_id: int, field
         "layer1_metrics": "layer1_metrics_json",
         "rubric_breakdown": "rubric_breakdown_json",
         "common_errors": "common_errors_json",
+        "diem_manh": "diem_manh_json",
+        "diem_can_cai_thien": "diem_can_cai_thien_json",
+        "goi_y_sua_bai": "goi_y_sua_bai_json",
         "citation_checks": "citation_checks_json",
         "ai_flagged_passages": "ai_flagged_passages_json",
         "oral_questions": "oral_questions_json",

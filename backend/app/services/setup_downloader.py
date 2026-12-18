@@ -51,6 +51,30 @@ MODEL_CATALOG: dict[str, dict[str, str]] = {
         "filename": "Qwen2.5-32B-Instruct-Q4_K_M.gguf",
         "url": "https://huggingface.co/bartowski/Qwen2.5-32B-Instruct-GGUF/resolve/main/Qwen2.5-32B-Instruct-Q4_K_M.gguf",
     },
+    "gemma-4-e4b": {
+        "key": "gemma-4-e4b",
+        "title": "Gemma 4 E4B (Thế hệ mới gọn nhẹ — ~4.64 GB)",
+        "desc": "Gemma 4 mới nhất của Google, đọc văn học & đa ngôn ngữ mượt (GPU 6–8 GB hoặc RAM 16 GB).",
+        "tier": "Mới 2026",
+        "filename": "gemma-4-E4B-it-Q4_K_M.gguf",
+        "url": "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf",
+    },
+    "gemma-4-12b": {
+        "key": "gemma-4-12b",
+        "title": "Gemma 4 12B (Cảm thụ văn học sắc nét — ~6.63 GB)",
+        "desc": "Gemma 4 cỡ trung, phân tích & nhận xét văn học sâu sắc (GPU 8–12 GB hoặc RAM 16–24 GB).",
+        "tier": "Văn chương",
+        "filename": "gemma-4-12b-it-Q4_K_M.gguf",
+        "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf",
+    },
+    "qwen3.8-27b": {
+        "key": "qwen3.8-27b",
+        "title": "Qwen 3.8 27B (Suy luận học thuật Cao học — ~15.43 GB)",
+        "desc": "Qwen 3.8 mới nhất (Dynamic Q4_K_M), lập luận & check AI cực mạnh (GPU 16–24 GB hoặc RAM 32 GB+).",
+        "tier": "Cao cấp",
+        "filename": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+        "url": "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf",
+    },
 }
 
 
@@ -81,7 +105,7 @@ def get_active_local_model() -> str:
         chosen = hint.read_text(encoding="utf-8", errors="ignore").strip()
         if chosen in installed:
             return chosen
-    for pat in ("32b", "14b", "9b", "7b"):
+    for pat in ("32b", "27b", "14b", "12b", "9b", "7b", "e4b"):
         for name in installed:
             if pat in name.lower():
                 return name

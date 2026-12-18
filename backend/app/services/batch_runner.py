@@ -43,6 +43,13 @@ async def grade_single_submission(submission_id: int, force_strong: bool = False
             layer1=layer1,
             exclude_submission_id=submission_id,
         )
+        # Do not flag a student as jumping in performance when re-submitting/re-testing the same essay text
+        cur_sig = " ".join((sub.get("raw_text") or "").split())[:400].lower()
+        prev_sig = " ".join((anomaly_info.get("prior_excerpt") or "").split())[:400].lower()
+        if cur_sig and prev_sig and cur_sig == prev_sig:
+            anomaly_info["anomaly_flag"] = False
+            anomaly_info["anomaly_reason"] = ""
+            anomaly_info["strict_mode"] = False
 
         update_submission_fields(
             conn,
@@ -56,9 +63,9 @@ async def grade_single_submission(submission_id: int, force_strong: bool = False
                 "burstiness_std": layer1.get("burstiness_std", 0.0),
                 "punctuation_ratio": layer1.get("punctuation_ratio", 0.0),
                 "layer1_metrics": layer1,
-                "anomaly_flag": 1 if anomaly_info["anomaly_flag"] else 0,
-                "anomaly_reason": anomaly_info["anomaly_reason"],
-                "strict_mode_used": 1 if anomaly_info["strict_mode"] else 0,
+                "anomaly_flag": 0,
+                "anomaly_reason": "",
+                "strict_mode_used": 0,
             },
         )
 
@@ -75,11 +82,12 @@ async def grade_single_submission(submission_id: int, force_strong: bool = False
             strict_mode=bool(anomaly_info["strict_mode"]),
         )
     except Exception as exc:
+        err_msg = str(exc).strip() or f"{type(exc).__name__}: Lỗi không xác định khi chấm bài."
         with get_conn() as conn:
             updated = update_submission_fields(
                 conn,
                 submission_id,
-                {"status": "error", "error_message": str(exc)},
+                {"status": "error", "error_message": err_msg},
             )
         return updated or {}
 
@@ -104,13 +112,20 @@ async def grade_single_submission(submission_id: int, force_strong: bool = False
                 "diem_so": result["diem_de_xuat"],
                 "rubric_breakdown": result["rubric_breakdown"],
                 "common_errors": result["common_errors"],
+                "diem_manh": result.get("diem_manh", []),
+                "diem_can_cai_thien": result.get("diem_can_cai_thien", []),
+                "goi_y_sua_bai": result.get("goi_y_sua_bai", []),
                 "nhan_xet_chi_tiet": result["nhan_xet_chi_tiet"],
+                "nhan_xet_gui_sinh_vien": result.get("nhan_xet_gui_sinh_vien") or result["nhan_xet_chi_tiet"],
                 "citation_checks": result["citation_checks"],
                 "ai_risk_level": risk_level,
                 "ai_summary": result["ai_summary"],
                 "ai_flagged_passages": result["ai_flagged_passages"],
                 "oral_questions": result["oral_questions"],
                 "grounding_sources": result["grounding_sources"],
+                "anomaly_flag": 1 if anomaly_info["anomaly_flag"] else 0,
+                "anomaly_reason": anomaly_info["anomaly_reason"],
+                "strict_mode_used": 1 if anomaly_info["strict_mode"] else 0,
                 "marked": auto_marked,
                 "marked_note": " | ".join(marked_parts),
             },
@@ -183,13 +198,19 @@ class BatchManager:
             except ValueError:
                 max_conc = 2
 
+        brain_mode = settings.get("brain_mode", "auto_online_first")
+        # Cap concurrency to 1 for Gemini (strict RPM limits) and Local GGUF (single-slot llama-server)
+        if brain_mode in ("gemini", "local_gguf", "auto_online_first"):
+            max_conc = 1
+
         if submission_ids is not None:
             id_set = set(submission_ids)
             targets = [s for s in subs if s["id"] in id_set]
         elif include_errors:
-            targets = [s for s in subs if s["status"] in ("pending", "error")]
+            # Also recover stale 'grading' submissions left behind after an interrupted run
+            targets = [s for s in subs if s["status"] in ("pending", "error", "grading")]
         else:
-            targets = [s for s in subs if s["status"] == "pending"]
+            targets = [s for s in subs if s["status"] in ("pending", "grading")]
 
         job = BatchJobState(assignment_id=assignment_id, running=True, paused=False, total=len(targets))
         self._jobs[assignment_id] = job
@@ -203,6 +224,7 @@ class BatchManager:
                     await job.pause_event.wait()
                     job.current_submission_id = sub_item["id"]
                     job.current_file = sub_item.get("source_name") or sub_item.get("extracted_ho_ten") or f"#{sub_item['id']}"
+                    res: dict[str, Any] = {}
                     try:
                         res = await grade_single_submission(sub_item["id"], force_strong=force_strong)
                         if res.get("status") == "error":
@@ -211,6 +233,8 @@ class BatchManager:
                         job.errors += 1
                     finally:
                         job.done += 1
+                    if res.get("brain_used") == "gemini" and job.done < job.total:
+                        await asyncio.sleep(0.6)
 
             try:
                 await asyncio.gather(*(_run_one(item) for item in targets))
@@ -236,6 +260,19 @@ class BatchManager:
             job.paused = False
             job.pause_event.set()
         return self.get_status(assignment_id)
+
+    def cancel(self, assignment_id: int) -> None:
+        job = self._jobs.pop(assignment_id, None)
+        if job:
+            job.paused = False
+            job.pause_event.set()
+            job.running = False
+            if job.task and not job.task.done():
+                job.task.cancel()
+
+    def cancel_all(self) -> None:
+        for asg_id in list(self._jobs.keys()):
+            self.cancel(asg_id)
 
 
 batch_manager = BatchManager()

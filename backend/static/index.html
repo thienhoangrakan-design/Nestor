@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Nestor — AI Chấm bài, Check AI &amp; Phê bình Văn học</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218c" />
 </head>
 <body class="min-h-screen flex flex-col bg-slate-50 text-slate-900">
   <!-- Top Header -->
@@ -15,6 +15,7 @@
         <div>
           <div class="flex items-center gap-2">
             <h1 class="text-lg font-bold text-[#1e3a5f] leading-tight">Nestor</h1>
+            <span class="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-[#1e3a5f] border border-blue-200 font-semibold">v1.5</span>
             <span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium">Văn học Cử nhân &amp; Cao học</span>
           </div>
           <p class="text-xs text-slate-500">Chấm tiểu luận, kiểm chứng trích dẫn &amp; gắn cờ nghi vấn AI</p>
@@ -60,9 +61,12 @@
         <!-- Left: Assignments & Setup Form -->
         <div class="lg:col-span-4 space-y-4">
           <div class="card-box p-4">
-            <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center justify-between gap-2 mb-3">
               <h2 class="font-semibold text-base text-slate-800">Danh sách đợt chấm</h2>
-              <button id="btn-new-assignment" class="px-2.5 py-1.5 text-xs font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">+ Tạo đợt mới</button>
+              <div class="flex items-center gap-1.5">
+                <button id="btn-delete-all-assignments" class="hidden px-2 py-1.5 text-xs font-medium border border-red-200 text-red-700 rounded-lg hover:bg-red-50" title="Xóa sạch toàn bộ danh sách đợt chấm và mọi dữ liệu bài nộp">Xóa hết</button>
+                <button id="btn-new-assignment" class="px-2.5 py-1.5 text-xs font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">+ Tạo đợt mới</button>
+              </div>
             </div>
             <div id="assignments-list" class="space-y-2 max-h-72 overflow-y-auto pr-1"></div>
           </div>
@@ -74,6 +78,10 @@
               <div>
                 <label class="block text-xs font-medium text-slate-600 mb-1">Tiêu đề đợt chấm *</label>
                 <input id="asg-title" type="text" required placeholder="VD: Tiểu luận Truyện Kiều - K68" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1e3a5f]" />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Lớp / Tập hồ sơ mặc định (tùy chọn)</label>
+                <input id="asg-class" type="text" list="classes-datalist" placeholder="VD: QH2023S (để trống = tự nhận từ bài nộp)" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1e3a5f]" />
               </div>
               <div class="grid grid-cols-3 gap-2">
                 <div>
@@ -138,6 +146,7 @@
                   <span>Bao gồm cột <strong>Marked</strong> (Đánh dấu nghi vấn AI)</span>
                 </label>
                 <button id="btn-export-excel" class="px-3 py-1.5 text-sm font-medium bg-emerald-700 text-white rounded-lg hover:bg-emerald-800">Xuất Excel (.xlsx)</button>
+                <button id="btn-delete-assignment" class="px-3 py-1.5 text-sm font-medium bg-red-600 text-white rounded-lg hover:bg-red-700" title="Xóa đợt chấm này và toàn bộ dữ liệu bài nộp bên trong">Xóa đợt chấm</button>
               </div>
             </div>
 
@@ -179,9 +188,12 @@
 
             <!-- Submissions Table -->
             <div class="card-box overflow-hidden">
-              <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div class="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <h3 class="font-semibold text-sm text-slate-800">Danh sách bài nộp</h3>
-                <span class="text-xs text-slate-500">Bấm vào từng bài để mở màn hình duyệt 2 cột</span>
+                <div class="flex items-center gap-3">
+                  <button id="btn-reextract-meta" class="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-100" title="Tự động đọc lại Họ tên, MSV từ nội dung bài và tên file">Quét lại TT SV</button>
+                  <span class="text-xs text-slate-500">Bấm vào từng bài để mở màn hình duyệt 2 cột</span>
+                </div>
               </div>
               <div class="overflow-x-auto">
                 <table class="w-full text-sm text-left">
@@ -290,7 +302,35 @@
 
               <div class="flex flex-wrap gap-2">
                 <button id="btn-rev-save" class="flex-1 py-2 text-xs font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Lưu điểm &amp; Ghi chú vào SQLite</button>
+                <button id="btn-rev-grade-default" class="px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-100">Chấm lại (Mặc định)</button>
                 <button id="btn-rev-regrade-strong" class="px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-100">Chấm lại (Model mạnh)</button>
+              </div>
+            </div>
+
+            <!-- Dedicated Nestor Student Essay Feedback Card -->
+            <div class="card-box p-4 space-y-3 border-blue-200">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-semibold text-sm text-[#1e3a5f]">Nhận xét bài văn cho sinh viên (Nestor)</h3>
+                <div class="flex items-center gap-1.5">
+                  <select id="rev-fb-tone" class="px-2 py-1 text-xs border border-slate-300 rounded-lg">
+                    <option value="hoc_thuat">Chuẩn học thuật</option>
+                    <option value="khich_le">Khích lệ &amp; Gợi mở</option>
+                    <option value="nghiem_khac">Nghiêm khắc</option>
+                  </select>
+                  <button id="btn-rev-gen-feedback" class="px-2.5 py-1 text-xs font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Nestor viết nhận xét</button>
+                  <button id="btn-rev-copy-feedback" class="px-2 py-1 text-xs border border-slate-300 rounded-lg hover:bg-slate-100">Sao chép</button>
+                </div>
+              </div>
+
+              <div id="rev-fb-structured" class="hidden space-y-2 text-xs">
+                <div id="rev-fb-strengths" class="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900"></div>
+                <div id="rev-fb-weaknesses" class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900"></div>
+                <div id="rev-fb-suggestions" class="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900"></div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Đoạn nhận xét hoàn chỉnh gửi sinh viên (có thể sửa lại trước khi lưu/xuất Excel)</label>
+                <textarea id="rev-nhan-xet-sv" rows="5" placeholder="Bấm 'Nestor viết nhận xét' hoặc chấm bài để Nestor tự soạn nhận xét chi tiết..." class="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
               </div>
             </div>
 
@@ -311,13 +351,9 @@
             </div>
 
             <div class="card-box p-4 space-y-3">
-              <h3 class="font-semibold text-sm text-slate-800">Nhận xét &amp; Trí nhớ dài hạn</h3>
+              <h3 class="font-semibold text-sm text-slate-800">Ghi chú nội bộ &amp; Trí nhớ dài hạn</h3>
               <div>
-                <label class="block text-xs font-medium text-slate-600 mb-1">Nhận xét chuyên môn (cho bài làm này)</label>
-                <textarea id="rev-nhan-xet" rows="4" class="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-slate-600 mb-1">Ghi chú thêm của giảng viên</label>
+                <label class="block text-xs font-medium text-slate-600 mb-1">Ghi chú riêng của giảng viên cho bài này</label>
                 <textarea id="rev-ghi-chu-bai" rows="2" class="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg"></textarea>
               </div>
               <div class="pt-2 border-t border-slate-200 space-y-2">
@@ -351,29 +387,60 @@
       </div>
     </section>
 
-    <!-- TAB 3: HỒ SƠ SINH VIÊN -->
+    <!-- TAB 3: HỒ SƠ SINH VIÊN (CHIA LỚP) -->
     <section id="tab-students" class="tab-panel hidden space-y-4">
+      <datalist id="classes-datalist"></datalist>
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div class="lg:col-span-7 card-box p-4 space-y-3">
+        <!-- Left: Class Portfolios -->
+        <div class="lg:col-span-3 card-box p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="font-semibold text-base text-slate-800">Tập hồ sơ lớp</h2>
+            <button id="btn-toggle-new-class" class="px-2 py-1 text-xs font-medium bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">+ Tạo lớp</button>
+          </div>
+          <form id="new-class-form" class="hidden p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+            <input id="new-class-name" type="text" required placeholder="Tên lớp (VD: QH2023S - K68A)" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white" />
+            <input id="new-class-desc" type="text" placeholder="Ghi chú lớp (tùy chọn)" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white" />
+            <div class="flex gap-1.5">
+              <button type="submit" class="flex-1 py-1 text-xs font-semibold bg-[#1e3a5f] text-white rounded hover:bg-slate-800">Lưu lớp</button>
+              <button type="button" id="btn-cancel-new-class" class="px-2 py-1 text-xs border border-slate-300 rounded bg-white hover:bg-slate-100">Hủy</button>
+            </div>
+          </form>
+          <div id="classes-folder-list" class="space-y-1.5 max-h-[520px] overflow-y-auto pr-0.5"></div>
+        </div>
+
+        <!-- Middle: Students in Selected Class -->
+        <div class="lg:col-span-5 card-box p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="font-semibold text-base text-slate-800">Hồ sơ theo dõi sinh viên</h2>
-            <div class="flex items-center gap-2">
-              <input id="student-search" type="text" placeholder="Tìm theo tên hoặc MSV..." class="px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
-              <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                <input id="student-attention-filter" type="checkbox" class="rounded border-slate-300" />
-                <span>Chỉ hiện cần theo dõi kỹ</span>
-              </label>
+            <div>
+              <h2 id="students-folder-title" class="font-semibold text-base text-slate-800">Tất cả sinh viên</h2>
+              <p id="students-folder-subtitle" class="text-[11px] text-slate-500"></p>
+            </div>
+            <button id="btn-resync-students" class="px-2.5 py-1 text-xs font-medium border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-100" title="Tự động sửa tên/MSV và phân lớp từ bài nộp">Quét lại tên SV</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="student-search" type="text" placeholder="Tìm theo tên, MSV hoặc lớp..." class="flex-1 min-w-[160px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
+            <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+              <input id="student-attention-filter" type="checkbox" class="rounded border-slate-300" />
+              <span>Cần theo dõi kỹ</span>
+            </label>
+          </div>
+          <div id="bulk-class-bar" class="hidden p-2 rounded-lg bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span id="bulk-selected-count" class="font-semibold text-blue-900">Đã chọn 0 SV</span>
+            <div class="flex items-center gap-1.5">
+              <select id="bulk-class-select" class="px-2 py-1 text-xs border border-blue-300 rounded bg-white"></select>
+              <button id="btn-bulk-assign-class" class="px-2.5 py-1 text-xs font-semibold bg-[#1e3a5f] text-white rounded hover:bg-slate-800">Chuyển lớp</button>
             </div>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-xs text-left">
               <thead class="bg-slate-50 uppercase text-slate-600 border-b border-slate-200">
                 <tr>
-                  <th class="px-3 py-2">MSV</th>
-                  <th class="px-3 py-2">Họ tên</th>
-                  <th class="px-3 py-2">Số bài</th>
-                  <th class="px-3 py-2">Điểm TB</th>
-                  <th class="px-3 py-2">Mức chú ý</th>
+                  <th class="px-2 py-2 w-7"><input id="st-select-all" type="checkbox" class="rounded border-slate-300" /></th>
+                  <th class="px-2 py-2">MSV</th>
+                  <th class="px-2 py-2">Họ tên / Lớp</th>
+                  <th class="px-2 py-2">Bài</th>
+                  <th class="px-2 py-2">TB</th>
+                  <th class="px-2 py-2">Chú ý</th>
                 </tr>
               </thead>
               <tbody id="students-tbody" class="divide-y divide-slate-100"></tbody>
@@ -381,14 +448,17 @@
           </div>
         </div>
 
-        <div class="lg:col-span-5 card-box p-4">
+        <!-- Right: Student Detail -->
+        <div class="lg:col-span-4 card-box p-4">
           <div id="student-detail-empty" class="text-sm text-slate-500 text-center py-8">
-            Chọn một sinh viên bên trái để xem lịch sử văn phong &amp; nhận xét dài hạn.
+            Chọn một sinh viên để xem lịch sử văn phong &amp; nhận xét dài hạn.
           </div>
           <div id="student-detail-panel" class="hidden space-y-3">
             <h3 id="st-det-name" class="font-bold text-base text-slate-900"></h3>
             <p id="st-det-meta" class="text-xs text-slate-500"></p>
             <div class="space-y-2 pt-2 border-t border-slate-200">
+              <label class="block text-xs font-medium text-slate-700">Lớp / Tập hồ sơ</label>
+              <input id="st-det-class" type="text" list="classes-datalist" placeholder="VD: QH2023S (để trống = Chưa phân lớp)" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
               <label class="block text-xs font-medium text-slate-700">Mức độ chú ý</label>
               <select id="st-det-attention" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg">
                 <option value="binh_thuong">Bình thường</option>
@@ -516,26 +586,43 @@
                   <label class="block text-xs font-medium text-slate-700 mb-1">Gemini API Key <span id="set-gemini-key-status" class="text-slate-500"></span></label>
                   <input id="set-gemini-key" type="password" placeholder="Nhập API key mới (để trống nếu giữ nguyên)" class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white" />
                 </div>
-                <div class="grid grid-cols-2 gap-2">
-                  <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1">Model mặc định</label>
-                    <input id="set-gemini-default" type="text" list="gemini-models-list" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <div class="space-y-1">
+                    <label class="block text-xs font-medium text-slate-700">Model mặc định</label>
+                    <select id="set-gemini-default-select" class="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"></select>
+                    <input id="set-gemini-default" type="text" list="gemini-models-list" placeholder="Hoặc tự nhập mã model..." class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
                   </div>
-                  <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1">Model mạnh (Cao học)</label>
-                    <input id="set-gemini-strong" type="text" list="gemini-models-list" class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
+                  <div class="space-y-1">
+                    <label class="block text-xs font-medium text-slate-700">Model mạnh (Cao học / Nghi vấn cao)</label>
+                    <select id="set-gemini-strong-select" class="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"></select>
+                    <input id="set-gemini-strong" type="text" list="gemini-models-list" placeholder="Hoặc tự nhập mã model..." class="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
                   </div>
                 </div>
                 <datalist id="gemini-models-list">
-                  <option value="gemini-2.5-flash"></option>
-                  <option value="gemini-2.5-pro"></option>
-                  <option value="gemini-2.5-flash-lite"></option>
+                  <option value="gemini-4-hydrogen"></option>
+                  <option value="gemini-4-neon"></option>
+                  <option value="gemini-4-carbon"></option>
+                  <option value="gemini-4-argon"></option>
+                  <option value="gemini-3.5-flash-lite"></option>
+                  <option value="gemini-3.8-flash"></option>
+                  <option value="gemini-3.5-flash"></option>
+                  <option value="gemini-3.1-pro-preview"></option>
                 </datalist>
+                <div class="flex items-center justify-between gap-2">
+                  <button type="button" id="btn-fetch-gemini-models" class="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-white hover:bg-slate-100 text-slate-700">Tải danh sách model mới nhất</button>
+                  <span id="gemini-models-status" class="text-[11px] text-slate-500"></span>
+                </div>
               </div>
 
               <!-- OpenAI Compatible Box -->
               <div class="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
-                <h3 class="font-semibold text-sm text-slate-800">2. Não Cloud API chuẩn OpenAI (Tuỳ chọn)</h3>
+                <h3 class="font-semibold text-sm text-slate-800">2. Não Cloud API chuẩn OpenAI (OpenRouter / Mistral / Groq / OpenAI)</h3>
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" data-oa-preset="openrouter" class="px-2 py-1 text-[11px] font-medium rounded border border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100">OpenRouter (Free)</button>
+                  <button type="button" data-oa-preset="mistral" class="px-2 py-1 text-[11px] font-medium rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100">Mistral AI</button>
+                  <button type="button" data-oa-preset="groq" class="px-2 py-1 text-[11px] font-medium rounded border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100">Groq (Nhanh)</button>
+                  <button type="button" data-oa-preset="openai" class="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100">OpenAI</button>
+                </div>
                 <div>
                   <label class="block text-xs font-medium text-slate-700 mb-1">Base URL</label>
                   <input id="set-openai-url" type="text" placeholder="https://api.openai.com/v1" class="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white" />
@@ -645,6 +732,20 @@
         </div>
       </div>
       <div class="space-y-2 pt-2 border-t border-slate-200">
+        <label class="block text-xs font-semibold text-slate-700">Chọn nhanh model Gemini (Hydrogen / Neon / Carbon / Flash / Pro)</label>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+          <div>
+            <span class="block text-[11px] text-slate-500 mb-1">Model mặc định</span>
+            <select id="bm-gemini-default" class="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"></select>
+          </div>
+          <div>
+            <span class="block text-[11px] text-slate-500 mb-1">Model mạnh (Cao học / Nghi vấn cao)</span>
+            <select id="bm-gemini-strong" class="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"></select>
+          </div>
+        </div>
+        <button id="btn-bm-save-gemini" class="px-3 py-1.5 text-xs font-semibold bg-[#1e3a5f] text-white rounded-lg hover:bg-slate-800">Áp dụng model Gemini đã chọn</button>
+      </div>
+      <div class="space-y-2 pt-2 border-t border-slate-200">
         <div class="flex items-center justify-between">
           <span class="text-xs font-semibold text-slate-700">Model Cục bộ đã cài / Tải thêm</span>
           <button id="btn-goto-brain-settings" class="text-xs text-blue-700 underline">Mở cài đặt API Key chi tiết</button>
@@ -687,6 +788,6 @@
   <!-- Toast -->
   <div id="toast" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium text-white bg-slate-900 toast-enter"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261218c"></script>
 </body>
 </html>

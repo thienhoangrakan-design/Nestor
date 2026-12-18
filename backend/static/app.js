@@ -8,10 +8,15 @@ const state = {
   currentReviewData: null,
   samples: [],
   students: [],
+  studentClasses: [],
+  classSummary: { total_students: 0, unassigned_count: 0 },
+  selectedClassFilter: "__all__",
   selectedStudentMsv: null,
+  selectedStudentMsvs: new Set(),
   batchPollTimer: null,
   downloadPollTimer: null,
   brainStatus: null,
+  geminiPresets: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -64,7 +69,7 @@ function switchTab(tabName) {
   $(`tab-${tabName}`).classList.remove("hidden");
   document.querySelector(`.nav-btn[data-tab="${tabName}"]`).classList.add("active");
 
-  if (tabName === "students") loadStudents();
+  if (tabName === "students") loadStudentTab();
   if (tabName === "samples") loadSamples();
   if (tabName === "memory") loadMemoryRules();
   if (tabName === "settings") {
@@ -106,11 +111,40 @@ async function refreshBrainStatus() {
   } catch (_) {}
 }
 
+function populateGeminiSelect(selectEl, currentValue, presets, extraModels = [], includeCustom = true) {
+  if (!selectEl) return;
+  const knownIds = new Set();
+  const options = [];
+  (presets || []).forEach((p) => {
+    knownIds.add(p.id);
+    options.push(`<option value="${esc(p.id)}">${esc(p.label)}</option>`);
+  });
+  (extraModels || []).forEach((m) => {
+    if (!knownIds.has(m)) {
+      knownIds.add(m);
+      options.push(`<option value="${esc(m)}">${esc(m)}</option>`);
+    }
+  });
+  if (includeCustom) {
+    options.push(`<option value="__custom__">Tự nhập tên model khác...</option>`);
+  }
+  selectEl.innerHTML = options.join("");
+  if (currentValue && knownIds.has(currentValue)) {
+    selectEl.value = currentValue;
+  } else if (includeCustom) {
+    selectEl.value = "__custom__";
+  }
+}
+
 async function openBrainModal() {
   $("brain-modal").classList.remove("hidden");
   await refreshBrainStatus();
-  const st = state.brainStatus || {};
-  const cat = await api("/api/brain/catalog");
+  const [st, cat, setInfo] = await Promise.all([
+    Promise.resolve(state.brainStatus || {}),
+    api("/api/brain/catalog"),
+    api("/api/settings"),
+  ]);
+  state.geminiPresets = setInfo.gemini_presets || state.geminiPresets;
 
   $("brain-modal-status").innerHTML = `
     <div><strong>Não đang hoạt động:</strong> ${esc(st.active_brain_label || "-")}</div>
@@ -125,6 +159,9 @@ async function openBrainModal() {
     b.classList.toggle("border-[#1e3a5f]", active);
     b.classList.toggle("bg-blue-50", active);
   });
+
+  populateGeminiSelect($("bm-gemini-default"), setInfo.gemini_default_model, state.geminiPresets, [], false);
+  populateGeminiSelect($("bm-gemini-strong"), setInfo.gemini_strong_model, state.geminiPresets, [], false);
 
   renderCatalogCards($("brain-modal-models"), cat, true);
 }
@@ -261,6 +298,24 @@ document.querySelectorAll(".quick-mode-btn").forEach((btn) => {
   });
 });
 
+$("btn-bm-save-gemini").addEventListener("click", async () => {
+  try {
+    await api("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        gemini_default_model: $("bm-gemini-default").value,
+        gemini_strong_model: $("bm-gemini-strong").value,
+      }),
+    });
+    showToast("Đã cập nhật model Gemini cho Nestor.", "success");
+    await openBrainModal();
+    if (!$("tab-settings").classList.contains("hidden")) await loadSettings();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
 // ---------------- Assignments & Samples Picker ----------------
 
 async function loadSamplesPicker(selectedIds = []) {
@@ -282,11 +337,44 @@ async function loadSamplesPicker(selectedIds = []) {
     .join("");
 }
 
+async function deleteAssignmentById(assignmentId, title, totalSubs) {
+  const msg = `Bạn chắc chắn muốn XÓA VĨNH VIỄN đợt chấm "${title}"?\nToàn bộ ${totalSubs || 0} bài nộp, điểm số, nhận xét và lịch sử hỏi-đáp thuộc đợt chấm này sẽ bị xóa sạch.`;
+  if (!confirm(msg)) return;
+  try {
+    const res = await api(`/api/assignments/${assignmentId}`, { method: "DELETE" });
+    if (state.currentAssignmentId === assignmentId) {
+      clearTimeout(state.batchPollTimer);
+      state.currentAssignmentId = null;
+      state.currentSubmissions = [];
+      if (state.currentReviewData?.submission?.assignment_id === assignmentId) {
+        state.currentSubmissionId = null;
+        state.currentReviewData = null;
+        $("review-workspace").classList.add("hidden");
+        $("review-empty").classList.remove("hidden");
+      }
+      populateAssignmentForm(null);
+      $("assignment-workspace").classList.add("hidden");
+      $("no-assignment-selected").classList.remove("hidden");
+    }
+    showToast(`Đã xóa đợt chấm và ${res.deleted_submissions || 0} bài nộp.`, "success");
+    await loadAssignments();
+    await loadClasses();
+  } catch (err) {
+    showToast("Lỗi xóa đợt chấm: " + err.message, "error");
+  }
+}
+
 async function loadAssignments(selectId = null) {
   state.assignments = await api("/api/assignments");
   const listEl = $("assignments-list");
+  const delAllBtn = $("btn-delete-all-assignments");
+  if (delAllBtn) delAllBtn.classList.toggle("hidden", !state.assignments.length);
   if (!state.assignments.length) {
     listEl.innerHTML = `<p class="text-xs text-slate-400 py-3 text-center">Chưa có đợt chấm nào.</p>`;
+    state.currentAssignmentId = null;
+    state.currentSubmissions = [];
+    $("assignment-workspace").classList.add("hidden");
+    $("no-assignment-selected").classList.remove("hidden");
   } else {
     listEl.innerHTML = state.assignments
       .map((a) => {
@@ -295,21 +383,30 @@ async function loadAssignments(selectId = null) {
           <div data-id="${a.id}" class="asg-item p-2.5 rounded-lg border cursor-pointer transition ${
             active ? "bg-blue-50 border-[#1e3a5f]" : "border-slate-200 hover:bg-slate-50"
           }">
-            <div class="flex items-center justify-between gap-1">
+            <div class="flex items-center justify-between gap-1.5">
               <span class="font-semibold text-sm text-slate-800 truncate">${esc(a.tieu_de)}</span>
-              <span class="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">${
-                a.cap_hoc === "cao_hoc" ? "Cao học" : "Cử nhân"
-              }</span>
+              <div class="flex items-center gap-1 shrink-0">
+                <span class="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">${
+                  a.cap_hoc === "cao_hoc" ? "Cao học" : "Cử nhân"
+                }</span>
+                <button type="button" data-delete-asg="${a.id}" data-asg-title="${esc(a.tieu_de)}" data-asg-total="${a.total_submissions || 0}" class="px-1.5 py-0.5 text-[11px] rounded text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200" title="Xóa đợt chấm và toàn bộ dữ liệu">Xóa</button>
+              </div>
             </div>
-            <div class="text-[11px] text-slate-500 mt-1 flex justify-between">
-              <span>${a.completed_count || 0}/${a.total_submissions || 0} bài xong</span>
-              ${a.marked_count ? `<span class="text-amber-700 font-medium">${a.marked_count} Marked</span>` : ""}
+            <div class="text-[11px] text-slate-500 mt-1 flex justify-between gap-2">
+              <span class="truncate">${a.lop_hoc ? `<span class="text-[#1e3a5f] font-medium">${esc(a.lop_hoc)}</span> &bull; ` : ""}${a.completed_count || 0}/${a.total_submissions || 0} bài xong</span>
+              ${a.marked_count ? `<span class="text-amber-700 font-medium shrink-0">${a.marked_count} Marked</span>` : ""}
             </div>
           </div>`;
       })
       .join("");
     listEl.querySelectorAll(".asg-item").forEach((el) => {
       el.addEventListener("click", () => selectAssignment(Number(el.dataset.id)));
+    });
+    listEl.querySelectorAll("[data-delete-asg]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteAssignmentById(Number(btn.dataset.deleteAsg), btn.dataset.asgTitle || "", Number(btn.dataset.asgTotal || 0));
+      });
     });
   }
 
@@ -324,6 +421,7 @@ function populateAssignmentForm(asg) {
   if (!asg) {
     $("asg-id").value = "";
     $("asg-title").value = "";
+    if ($("asg-class")) $("asg-class").value = "";
     $("asg-level").value = "cu_nhan";
     $("asg-scale").value = "10";
     $("asg-rounding").value = "0.25";
@@ -335,6 +433,7 @@ function populateAssignmentForm(asg) {
   }
   $("asg-id").value = asg.id;
   $("asg-title").value = asg.tieu_de || "";
+  if ($("asg-class")) $("asg-class").value = asg.lop_hoc || "";
   $("asg-level").value = asg.cap_hoc || "cu_nhan";
   $("asg-scale").value = asg.thang_diem ?? 10;
   $("asg-rounding").value = String(asg.buoc_lam_tron ?? 0.25);
@@ -355,7 +454,8 @@ async function selectAssignment(assignmentId) {
 
   $("ws-asg-title").textContent = asg.tieu_de;
   $("ws-asg-level").textContent = asg.cap_hoc === "cao_hoc" ? "Cao học" : "Cử nhân";
-  $("ws-asg-meta").textContent = `Thang điểm: ${asg.thang_diem} | Làm tròn: ${asg.buoc_lam_tron} | Tạo ngày: ${(asg.ngay_tao || "").slice(0, 10)}`;
+  const classTag = asg.lop_hoc ? `Lớp: ${asg.lop_hoc} | ` : "";
+  $("ws-asg-meta").textContent = `${classTag}Thang điểm: ${asg.thang_diem} | Làm tròn: ${asg.buoc_lam_tron} | Tạo ngày: ${(asg.ngay_tao || "").slice(0, 10)}`;
 
   populateAssignmentForm(asg);
   renderSubmissionsTable();
@@ -370,6 +470,34 @@ async function selectAssignment(assignmentId) {
 
 $("btn-new-assignment").addEventListener("click", () => populateAssignmentForm(null));
 $("btn-cancel-asg-edit").addEventListener("click", () => populateAssignmentForm(null));
+if ($("btn-delete-all-assignments")) {
+  $("btn-delete-all-assignments").addEventListener("click", async () => {
+    if (!state.assignments.length) return;
+    const totalSubs = state.assignments.reduce((acc, a) => acc + (a.total_submissions || 0), 0);
+    const msg = `Bạn chắc chắn muốn XÓA SẠCH TẤT CẢ ${state.assignments.length} đợt chấm và toàn bộ ${totalSubs} bài nộp?\nMọi điểm số, nhận xét, lịch sử chat và hồ sơ sinh viên đi kèm sẽ bị xóa vĩnh viễn.`;
+    if (!confirm(msg)) return;
+    try {
+      const res = await api("/api/assignments", { method: "DELETE" });
+      clearTimeout(state.batchPollTimer);
+      state.currentAssignmentId = null;
+      state.currentSubmissions = [];
+      state.currentSubmissionId = null;
+      state.currentReviewData = null;
+      state.selectedStudentMsv = null;
+      state.selectedStudentMsvs.clear();
+      populateAssignmentForm(null);
+      $("assignment-workspace").classList.add("hidden");
+      $("no-assignment-selected").classList.remove("hidden");
+      $("review-workspace").classList.add("hidden");
+      $("review-empty").classList.remove("hidden");
+      showToast(`Đã xóa sạch ${res.deleted_assignments || 0} đợt chấm và ${res.deleted_submissions || 0} bài nộp.`, "success");
+      await loadAssignments();
+      await loadClasses();
+    } catch (err) {
+      showToast("Lỗi xóa toàn bộ danh sách: " + err.message, "error");
+    }
+  });
+}
 
 $("assignment-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -378,6 +506,7 @@ $("assignment-form").addEventListener("submit", async (e) => {
   const payload = {
     tieu_de: $("asg-title").value.trim(),
     cap_hoc: $("asg-level").value,
+    lop_hoc: $("asg-class") ? $("asg-class").value.trim() : "",
     thang_diem: Number($("asg-scale").value) || 10,
     buoc_lam_tron: Number($("asg-rounding").value),
     de_bai: $("asg-prompt").value,
@@ -402,6 +531,7 @@ $("assignment-form").addEventListener("submit", async (e) => {
       showToast("Đã tạo đợt chấm mới.", "success");
     }
     await loadAssignments(saved.id);
+    await loadClasses();
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -420,6 +550,9 @@ function statusBadge(s) {
 }
 
 function riskBadges(s) {
+  if (s.status !== "completed") {
+    return `<span class="text-xs text-slate-400">-</span>`;
+  }
   const parts = [];
   if (s.anomaly_flag) {
     parts.push(`<span class="inline-block px-1.5 py-0.5 text-[11px] font-semibold rounded bg-red-100 text-red-800 border border-red-300">Nhảy vọt phong độ</span>`);
@@ -467,6 +600,7 @@ function renderSubmissionsTable() {
           <td class="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
             <button data-open-review="${s.id}" class="px-2.5 py-1 text-xs font-medium bg-[#1e3a5f] text-white rounded hover:bg-slate-800">Duyệt bài</button>
             <button data-edit-meta="${s.id}" class="px-2 py-1 text-xs border border-slate-300 rounded hover:bg-slate-100">Sửa TT</button>
+            <button data-delete-sub="${s.id}" data-sub-label="${esc(s.extracted_ho_ten || s.source_name || "#" + s.id)}" class="px-2 py-1 text-xs border border-red-200 text-red-700 rounded hover:bg-red-50">Xóa</button>
           </td>
         </tr>`;
     })
@@ -477,6 +611,29 @@ function renderSubmissionsTable() {
   });
   tbody.querySelectorAll("[data-edit-meta]").forEach((btn) => {
     btn.addEventListener("click", () => openMetaModal(Number(btn.dataset.editMeta)));
+  });
+  tbody.querySelectorAll("[data-delete-sub]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const subId = Number(btn.dataset.deleteSub);
+      const label = btn.dataset.subLabel || `#${subId}`;
+      if (!confirm(`Xóa bài nộp "${label}" khỏi đợt chấm này?`)) return;
+      try {
+        await api(`/api/submissions/${subId}`, { method: "DELETE" });
+        if (state.currentSubmissionId === subId) {
+          state.currentSubmissionId = null;
+          state.currentReviewData = null;
+          $("review-workspace").classList.add("hidden");
+          $("review-empty").classList.remove("hidden");
+        }
+        showToast("Đã xóa bài nộp.", "success");
+        if (state.currentAssignmentId) {
+          await selectAssignment(state.currentAssignmentId);
+          await loadAssignments();
+        }
+      } catch (err) {
+        showToast("Lỗi xóa bài nộp: " + err.message, "error");
+      }
+    });
   });
 }
 
@@ -544,6 +701,19 @@ $("btn-load-demo-samples").addEventListener("click", async () => {
     const res = await api(`/api/assignments/${state.currentAssignmentId}/load-demo-samples`, { method: "POST" });
     showUploadFeedback(res.results || []);
     await selectAssignment(state.currentAssignmentId);
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+$("btn-reextract-meta").addEventListener("click", async () => {
+  if (!state.currentAssignmentId) return;
+  try {
+    showToast("Đang quét lại Họ tên / MSV từ nội dung và tên file...");
+    const res = await api(`/api/assignments/${state.currentAssignmentId}/reextract-metadata`, { method: "POST" });
+    state.currentSubmissions = res.submissions || [];
+    renderSubmissionsTable();
+    showToast(`Đã cập nhật thông tin cho ${res.updated_count || 0} bài nộp.`, "success");
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -626,6 +796,16 @@ $("btn-batch-retry").addEventListener("click", async () => {
   await api(`/api/assignments/${state.currentAssignmentId}/batch/retry-errors`, { method: "POST" });
   showToast("Đang chạy lại các bài lỗi.");
   await refreshBatchStatus();
+});
+
+$("btn-delete-assignment").addEventListener("click", async () => {
+  if (!state.currentAssignmentId) return;
+  const cur = state.assignments.find((a) => a.id === state.currentAssignmentId);
+  await deleteAssignmentById(
+    state.currentAssignmentId,
+    cur?.tieu_de || `#${state.currentAssignmentId}`,
+    state.currentSubmissions.length
+  );
 });
 
 $("btn-export-excel").addEventListener("click", async () => {
@@ -871,7 +1051,14 @@ async function openReview(submissionId) {
   $("rev-score-input").value = sub.diem_so !== null && sub.diem_so !== undefined ? sub.diem_so : (sub.diem_de_xuat ?? "");
   $("rev-marked-check").checked = Boolean(sub.marked);
   $("rev-marked-note").value = sub.marked_note || "";
-  $("rev-ai-summary").textContent = sub.ai_summary || (sub.status === "error" ? `Lỗi: ${sub.error_message}` : "Bài chưa được Nestor chấm.");
+  const summaryEl = $("rev-ai-summary");
+  summaryEl.textContent = sub.ai_summary || (sub.status === "error" ? `Lỗi: ${sub.error_message}` : "Bài chưa được Nestor chấm.");
+  summaryEl.className =
+    sub.status === "error"
+      ? "text-xs p-2.5 rounded-lg border bg-red-50 border-red-200 text-red-800"
+      : "text-xs text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200";
+
+  renderFeedbackCard(sub);
 
   const oral = sub.oral_questions || [];
   if (oral.length) {
@@ -935,11 +1122,31 @@ async function openReview(submissionId) {
     });
   });
 
-  $("rev-nhan-xet").value = sub.nhan_xet_chi_tiet || "";
+  $("rev-nhan-xet-sv").value = sub.nhan_xet_gui_sinh_vien || sub.nhan_xet_chi_tiet || "";
   $("rev-ghi-chu-bai").value = sub.ghi_chu_bai_lam || "";
   $("rev-student-attention").value = sub.student_muc_do_chu_y || "binh_thuong";
   $("rev-student-note").value = sub.student_ghi_chu_giang_vien || "";
   renderReviewChats(data.chats || []);
+}
+
+function renderFeedbackCard(sub) {
+  const strengths = sub.diem_manh || [];
+  const weaknesses = sub.diem_can_cai_thien || [];
+  const suggestions = sub.goi_y_sua_bai || [];
+  const hasAny = strengths.length || weaknesses.length || suggestions.length;
+  $("rev-fb-structured").classList.toggle("hidden", !hasAny);
+
+  const fmtList = (title, items) =>
+    items.length
+      ? `<strong>${title}:</strong><ul class="list-disc pl-5 mt-1 space-y-0.5">${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
+      : "";
+
+  $("rev-fb-strengths").innerHTML = fmtList("Điểm mạnh", strengths);
+  $("rev-fb-strengths").classList.toggle("hidden", !strengths.length);
+  $("rev-fb-weaknesses").innerHTML = fmtList("Hạn chế cần sửa", weaknesses);
+  $("rev-fb-weaknesses").classList.toggle("hidden", !weaknesses.length);
+  $("rev-fb-suggestions").innerHTML = fmtList("Gợi ý chỉnh sửa", suggestions);
+  $("rev-fb-suggestions").classList.toggle("hidden", !suggestions.length);
 }
 
 $("btn-back-to-asg").addEventListener("click", () => switchTab("assignments"));
@@ -967,7 +1174,8 @@ $("btn-rev-save").addEventListener("click", async () => {
         diem_so: scoreVal === "" ? null : Number(scoreVal),
         marked: $("rev-marked-check").checked,
         marked_note: $("rev-marked-note").value,
-        nhan_xet_chi_tiet: $("rev-nhan-xet").value,
+        nhan_xet_chi_tiet: $("rev-nhan-xet-sv").value,
+        nhan_xet_gui_sinh_vien: $("rev-nhan-xet-sv").value,
         ghi_chu_bai_lam: $("rev-ghi-chu-bai").value,
         student_muc_do_chu_y: $("rev-student-attention").value,
         student_ghi_chu_giang_vien: $("rev-student-note").value,
@@ -984,19 +1192,87 @@ $("btn-rev-save").addEventListener("click", async () => {
   }
 });
 
-$("btn-rev-regrade-strong").addEventListener("click", async () => {
+async function regradeCurrentSubmission(forceStrong) {
   if (!state.currentSubmissionId) return;
+  const btnDef = $("btn-rev-grade-default");
+  const btnStrong = $("btn-rev-regrade-strong");
+  if (btnDef) btnDef.disabled = true;
+  if (btnStrong) btnStrong.disabled = true;
   try {
-    showToast("Nestor đang chấm lại bài bằng Model mạnh...");
-    await api(`/api/submissions/${state.currentSubmissionId}/grade`, {
+    showToast(
+      forceStrong
+        ? "Nestor đang chấm lại bằng Model mạnh (bài dài sẽ tự chia nhiều phần)..."
+        : "Nestor đang đọc & chấm bài (bài dài sẽ tự chia nhiều phần)..."
+    );
+    const res = await api(`/api/submissions/${state.currentSubmissionId}/grade`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ force_strong: true }),
+      body: JSON.stringify({ force_strong: forceStrong }),
     });
     await openReview(state.currentSubmissionId);
-    showToast("Đã chấm lại xong.", "success");
+    if (state.currentAssignmentId) {
+      const data = await api(`/api/assignments/${state.currentAssignmentId}`);
+      state.currentSubmissions = data.submissions || [];
+      renderSubmissionsTable();
+    }
+    const sub = res?.submission;
+    if (sub?.status === "error") {
+      showToast(sub.error_message || "Chấm bài thất bại.", "error");
+    } else {
+      showToast("Nestor đã chấm xong!", "success");
+    }
   } catch (err) {
     showToast(err.message, "error");
+  } finally {
+    if (btnDef) btnDef.disabled = false;
+    if (btnStrong) btnStrong.disabled = false;
+  }
+}
+
+$("btn-rev-grade-default").addEventListener("click", () => regradeCurrentSubmission(false));
+$("btn-rev-regrade-strong").addEventListener("click", () => regradeCurrentSubmission(true));
+
+$("btn-rev-gen-feedback").addEventListener("click", async () => {
+  if (!state.currentSubmissionId) return;
+  const btn = $("btn-rev-gen-feedback");
+  btn.disabled = true;
+  try {
+    showToast("Nestor đang viết nhận xét gửi sinh viên...");
+    const res = await api(`/api/submissions/${state.currentSubmissionId}/generate-feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tone: $("rev-fb-tone").value }),
+    });
+    const sub = res.submission;
+    if (state.currentReviewData) state.currentReviewData.submission = sub;
+    renderFeedbackCard(sub);
+    $("rev-nhan-xet-sv").value = sub.nhan_xet_gui_sinh_vien || "";
+    showToast("Nestor đã viết xong nhận xét!", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-rev-copy-feedback").addEventListener("click", async () => {
+  const txt = $("rev-nhan-xet-sv").value.trim();
+  if (!txt) {
+    showToast("Chưa có nội dung nhận xét để sao chép.", "error");
+    return;
+  }
+  const sub = state.currentReviewData?.submission || {};
+  const parts = [txt];
+  if (sub.diem_manh?.length) parts.push("\nĐiểm mạnh:\n- " + sub.diem_manh.join("\n- "));
+  if (sub.diem_can_cai_thien?.length) parts.push("\nCần cải thiện:\n- " + sub.diem_can_cai_thien.join("\n- "));
+  if (sub.goi_y_sua_bai?.length) parts.push("\nGợi ý chỉnh sửa:\n- " + sub.goi_y_sua_bai.join("\n- "));
+  try {
+    await navigator.clipboard.writeText(parts.join("\n"));
+    showToast("Đã sao chép nhận xét gửi sinh viên.", "success");
+  } catch (_) {
+    $("rev-nhan-xet-sv").select();
+    document.execCommand("copy");
+    showToast("Đã sao chép nhận xét.", "success");
   }
 });
 
@@ -1021,35 +1297,193 @@ $("rev-chat-form").addEventListener("submit", async (e) => {
   }
 });
 
-// ---------------- Students Tab ----------------
+// ---------------- Students & Class Portfolios Tab ----------------
+
+function syncClassDatalistAndSelects() {
+  const dl = $("classes-datalist");
+  if (dl) {
+    dl.innerHTML = (state.studentClasses || [])
+      .map((c) => `<option value="${esc(c.ten_lop)}"></option>`)
+      .join("");
+  }
+  const bulkSel = $("bulk-class-select");
+  if (bulkSel) {
+    bulkSel.innerHTML =
+      `<option value="">-- Chưa phân lớp --</option>` +
+      (state.studentClasses || [])
+        .map((c) => `<option value="${esc(c.ten_lop)}">${esc(c.ten_lop)}</option>`)
+        .join("");
+  }
+}
+
+function renderClassFolders() {
+  const container = $("classes-folder-list");
+  if (!container) return;
+  const summary = state.classSummary || {};
+  const total = summary.total_students || 0;
+  const unassigned = summary.unassigned_count || 0;
+
+  const isAll = state.selectedClassFilter === "__all__";
+  let html = `
+    <div data-class-filter="__all__" class="class-folder-item p-2.5 rounded-lg border cursor-pointer transition ${
+      isAll ? "bg-blue-50 border-[#1e3a5f]" : "border-slate-200 hover:bg-slate-50"
+    }">
+      <div class="flex items-center justify-between gap-1">
+        <span class="font-semibold text-xs text-slate-900">Tất cả sinh viên</span>
+        <span class="px-1.5 py-0.5 text-[11px] rounded bg-slate-100 text-slate-700 font-semibold">${total}</span>
+      </div>
+    </div>`;
+
+  (state.studentClasses || []).forEach((c) => {
+    const active = state.selectedClassFilter === c.ten_lop;
+    const avgTxt = c.avg_score !== null && c.avg_score !== undefined ? `TB ${Number(c.avg_score).toFixed(2)}` : "Chưa có điểm";
+    html += `
+      <div data-class-filter="${esc(c.ten_lop)}" class="class-folder-item p-2.5 rounded-lg border cursor-pointer transition ${
+        active ? "bg-blue-50 border-[#1e3a5f]" : "border-slate-200 hover:bg-slate-50"
+      }">
+        <div class="flex items-center justify-between gap-1">
+          <span class="font-semibold text-xs text-slate-900 truncate" title="${esc(c.ten_lop)}">${esc(c.ten_lop)}</span>
+          <div class="flex items-center gap-1 shrink-0">
+            <span class="px-1.5 py-0.5 text-[11px] rounded bg-slate-100 text-slate-700 font-semibold">${c.student_count || 0}</span>
+            <button type="button" data-del-class="${c.id}" data-class-name="${esc(c.ten_lop)}" class="px-1 py-0.5 text-[10px] rounded text-red-600 hover:bg-red-50" title="Xóa tập hồ sơ lớp">Xóa</button>
+          </div>
+        </div>
+        <div class="text-[11px] text-slate-500 mt-0.5 flex items-center justify-between gap-1">
+          <span>${avgTxt}</span>
+          ${c.attention_count ? `<span class="text-red-700 font-medium">${c.attention_count} chú ý</span>` : ""}
+        </div>
+      </div>`;
+  });
+
+  if (unassigned > 0) {
+    const activeUn = state.selectedClassFilter === "__unassigned__";
+    html += `
+      <div data-class-filter="__unassigned__" class="class-folder-item p-2.5 rounded-lg border cursor-pointer transition ${
+        activeUn ? "bg-amber-50 border-amber-500" : "border-slate-200 hover:bg-slate-50"
+      }">
+        <div class="flex items-center justify-between gap-1">
+          <span class="font-medium text-xs text-amber-900">Chưa phân lớp</span>
+          <span class="px-1.5 py-0.5 text-[11px] rounded bg-amber-100 text-amber-900 font-semibold">${unassigned}</span>
+        </div>
+      </div>`;
+  }
+
+  container.innerHTML = html;
+  container.querySelectorAll(".class-folder-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.selectedClassFilter = el.dataset.classFilter || "__all__";
+      state.selectedStudentMsvs.clear();
+      renderClassFolders();
+      loadStudents();
+    });
+  });
+  container.querySelectorAll("[data-del-class]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const cid = Number(btn.dataset.delClass);
+      const cname = btn.dataset.className || "";
+      if (!confirm(`Xóa tập hồ sơ lớp "${cname}"?\nCác sinh viên trong lớp này sẽ được chuyển về mục "Chưa phân lớp" (không mất dữ liệu bài nộp).`)) return;
+      try {
+        await api(`/api/classes/${cid}`, { method: "DELETE" });
+        if (state.selectedClassFilter === cname) state.selectedClassFilter = "__all__";
+        showToast(`Đã xóa tập hồ sơ lớp ${cname}.`, "success");
+        await loadStudentTab();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
+async function loadClasses() {
+  try {
+    const data = await api("/api/classes");
+    state.studentClasses = data.classes || [];
+    state.classSummary = {
+      total_students: data.total_students || 0,
+      unassigned_count: data.unassigned_count || 0,
+    };
+    syncClassDatalistAndSelects();
+    renderClassFolders();
+  } catch (_) {}
+}
+
+function updateBulkClassBar() {
+  const bar = $("bulk-class-bar");
+  if (!bar) return;
+  const cnt = state.selectedStudentMsvs.size;
+  bar.classList.toggle("hidden", cnt === 0);
+  if ($("bulk-selected-count")) {
+    $("bulk-selected-count").textContent = `Đã chọn ${cnt} SV`;
+  }
+}
+
+async function loadStudentTab() {
+  await loadClasses();
+  await loadStudents();
+}
 
 async function loadStudents() {
   const q = encodeURIComponent($("student-search").value.trim());
   const att = $("student-attention-filter").checked ? "true" : "false";
-  state.students = await api(`/api/students?q=${q}&attention_only=${att}`);
+  const lop = encodeURIComponent(state.selectedClassFilter || "__all__");
+  state.students = await api(`/api/students?q=${q}&attention_only=${att}&lop_hoc=${lop}`);
+
+  const titleEl = $("students-folder-title");
+  const subEl = $("students-folder-subtitle");
+  if (titleEl && subEl) {
+    if (state.selectedClassFilter === "__all__") {
+      titleEl.textContent = "Tất cả sinh viên";
+    } else if (state.selectedClassFilter === "__unassigned__") {
+      titleEl.textContent = "Sinh viên chưa phân lớp";
+    } else {
+      titleEl.textContent = `Lớp: ${state.selectedClassFilter}`;
+    }
+    subEl.textContent = `${state.students.length} sinh viên trong tập hồ sơ này`;
+  }
+
   const tbody = $("students-tbody");
+  if ($("st-select-all")) $("st-select-all").checked = false;
+  updateBulkClassBar();
+
   if (!state.students.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="px-3 py-6 text-center text-slate-400">Không có hồ sơ sinh viên phù hợp.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="px-3 py-6 text-center text-slate-400">Không có hồ sơ sinh viên phù hợp trong tập này.</td></tr>`;
     return;
   }
   tbody.innerHTML = state.students
-    .map(
-      (st) => `
+    .map((st) => {
+      const checked = state.selectedStudentMsvs.has(st.msv) ? "checked" : "";
+      const clsBadge = st.lop_hoc
+        ? `<div class="text-[10px] text-[#1e3a5f] font-medium mt-0.5">${esc(st.lop_hoc)}</div>`
+        : `<div class="text-[10px] text-slate-400 mt-0.5">Chưa phân lớp</div>`;
+      return `
       <tr data-msv="${esc(st.msv)}" class="student-row cursor-pointer hover:bg-slate-50 ${
         st.msv === state.selectedStudentMsv ? "bg-blue-50" : ""
       }">
-        <td class="px-3 py-2 font-mono">${esc(st.msv)}</td>
-        <td class="px-3 py-2 font-medium">${esc(st.ho_ten || "(Chưa rõ)")}</td>
-        <td class="px-3 py-2">${st.submission_count || 0}</td>
-        <td class="px-3 py-2">${st.avg_score !== null && st.avg_score !== undefined ? Number(st.avg_score).toFixed(2) : "-"}</td>
-        <td class="px-3 py-2">${
+        <td class="px-2 py-2"><input type="checkbox" class="st-cb rounded border-slate-300" value="${esc(st.msv)}" ${checked} /></td>
+        <td class="px-2 py-2 font-mono">${esc(st.msv)}</td>
+        <td class="px-2 py-2">
+          <div class="font-medium text-slate-900">${esc(st.ho_ten || "(Chưa rõ)")}</div>
+          ${clsBadge}
+        </td>
+        <td class="px-2 py-2">${st.submission_count || 0}</td>
+        <td class="px-2 py-2">${st.avg_score !== null && st.avg_score !== undefined ? Number(st.avg_score).toFixed(2) : "-"}</td>
+        <td class="px-2 py-2">${
           st.muc_do_chu_y === "can_theo_doi_ky"
-            ? `<span class="px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-semibold">Cần theo dõi kỹ</span>`
+            ? `<span class="px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-semibold">Cần theo dõi</span>`
             : `<span class="text-slate-500">Bình thường</span>`
         }</td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
+  tbody.querySelectorAll(".st-cb").forEach((cb) => {
+    cb.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.selectedStudentMsvs.add(cb.value);
+      else state.selectedStudentMsvs.delete(cb.value);
+      updateBulkClassBar();
+    });
+  });
   tbody.querySelectorAll(".student-row").forEach((tr) => {
     tr.addEventListener("click", () => selectStudentDetail(tr.dataset.msv));
   });
@@ -1063,6 +1497,7 @@ async function selectStudentDetail(msv) {
   $("student-detail-panel").classList.remove("hidden");
   $("st-det-name").textContent = `${st.ho_ten || "(Chưa rõ)"} (${st.msv})`;
   $("st-det-meta").textContent = `Chuyên ngành: ${st.chuyen_nganh || "-"} | DOB: ${st.dob || "-"}`;
+  if ($("st-det-class")) $("st-det-class").value = st.lop_hoc || "";
   $("st-det-attention").value = st.muc_do_chu_y || "binh_thuong";
   $("st-det-note").value = st.ghi_chu_giang_vien || "";
   const subs = data.submissions || [];
@@ -1085,20 +1520,96 @@ async function selectStudentDetail(msv) {
     : `<p class="text-xs text-slate-400">Chưa có bài nộp nào.</p>`;
 }
 
+if ($("btn-toggle-new-class")) {
+  $("btn-toggle-new-class").addEventListener("click", () => {
+    $("new-class-form").classList.toggle("hidden");
+    if (!$("new-class-form").classList.contains("hidden")) $("new-class-name").focus();
+  });
+}
+if ($("btn-cancel-new-class")) {
+  $("btn-cancel-new-class").addEventListener("click", () => $("new-class-form").classList.add("hidden"));
+}
+if ($("new-class-form")) {
+  $("new-class-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const ten_lop = $("new-class-name").value.trim();
+    const mo_ta = $("new-class-desc").value.trim();
+    if (!ten_lop) return;
+    try {
+      await api("/api/classes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ten_lop, mo_ta }),
+      });
+      $("new-class-form").reset();
+      $("new-class-form").classList.add("hidden");
+      state.selectedClassFilter = ten_lop;
+      showToast(`Đã tạo tập hồ sơ lớp "${ten_lop}".`, "success");
+      await loadStudentTab();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+if ($("st-select-all")) {
+  $("st-select-all").addEventListener("change", () => {
+    const checked = $("st-select-all").checked;
+    document.querySelectorAll(".st-cb").forEach((cb) => {
+      cb.checked = checked;
+      if (checked) state.selectedStudentMsvs.add(cb.value);
+      else state.selectedStudentMsvs.delete(cb.value);
+    });
+    updateBulkClassBar();
+  });
+}
+if ($("btn-bulk-assign-class")) {
+  $("btn-bulk-assign-class").addEventListener("click", async () => {
+    const msvs = Array.from(state.selectedStudentMsvs);
+    if (!msvs.length) return;
+    const targetClass = $("bulk-class-select").value;
+    try {
+      const res = await api("/api/students/bulk-assign-class", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ msvs, lop_hoc: targetClass }),
+      });
+      state.selectedStudentMsvs.clear();
+      showToast(`Đã chuyển ${res.updated_count || 0} sinh viên vào ${targetClass || "Chưa phân lớp"}.`, "success");
+      await loadStudentTab();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+}
+
 $("student-search").addEventListener("input", loadStudents);
 $("student-attention-filter").addEventListener("change", loadStudents);
+if ($("btn-resync-students")) {
+  $("btn-resync-students").addEventListener("click", async () => {
+    try {
+      showToast("Đang quét lại tên, MSV & phân lớp từ bài nộp...");
+      const res = await api("/api/students/resync-metadata", { method: "POST" });
+      await loadStudentTab();
+      showToast(`Đã chuẩn hóa ${res.updated_submissions || 0} bài nộp và ${res.updated_students || 0} hồ sơ SV.`, "success");
+    } catch (err) {
+      showToast("Lỗi quét lại tên SV: " + err.message, "error");
+    }
+  });
+}
 $("btn-save-student-profile").addEventListener("click", async () => {
   if (!state.selectedStudentMsv) return;
   await api(`/api/students/${encodeURIComponent(state.selectedStudentMsv)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      lop_hoc: $("st-det-class") ? $("st-det-class").value.trim() : "",
       muc_do_chu_y: $("st-det-attention").value,
       ghi_chu_giang_vien: $("st-det-note").value,
     }),
   });
   showToast("Đã cập nhật hồ sơ sinh viên.", "success");
-  await loadStudents();
+  await loadStudentTab();
+  await selectStudentDetail(state.selectedStudentMsv);
 });
 
 // ---------------- Samples Tab ----------------
@@ -1217,11 +1728,14 @@ $("memory-form").addEventListener("submit", async (e) => {
 
 async function loadSettings() {
   const s = await api("/api/settings");
+  state.geminiPresets = s.gemini_presets || state.geminiPresets;
   $("set-brain-mode").value = s.brain_mode || "auto_online_first";
   $("set-gemini-key-status").textContent = s.has_gemini_key ? `(Đã lưu: ${s.gemini_key_masked})` : "(Chưa có)";
   $("set-gemini-key").value = "";
   $("set-gemini-default").value = s.gemini_default_model;
   $("set-gemini-strong").value = s.gemini_strong_model;
+  populateGeminiSelect($("set-gemini-default-select"), s.gemini_default_model, state.geminiPresets);
+  populateGeminiSelect($("set-gemini-strong-select"), s.gemini_strong_model, state.geminiPresets);
 
   $("set-openai-url").value = s.openai_base_url;
   $("set-openai-key-status").textContent = s.has_openai_key ? `(Đã lưu: ${s.openai_key_masked})` : "(Chưa có)";
@@ -1297,6 +1811,87 @@ $("btn-test-brain").addEventListener("click", async () => {
   }
 });
 
+$("set-gemini-default-select").addEventListener("change", () => {
+  const v = $("set-gemini-default-select").value;
+  if (v !== "__custom__") $("set-gemini-default").value = v;
+});
+$("set-gemini-strong-select").addEventListener("change", () => {
+  const v = $("set-gemini-strong-select").value;
+  if (v !== "__custom__") $("set-gemini-strong").value = v;
+});
+$("set-gemini-default").addEventListener("input", () => {
+  const v = $("set-gemini-default").value.trim();
+  const hasOpt = Array.from($("set-gemini-default-select").options).some((o) => o.value === v);
+  $("set-gemini-default-select").value = hasOpt ? v : "__custom__";
+});
+$("set-gemini-strong").addEventListener("input", () => {
+  const v = $("set-gemini-strong").value.trim();
+  const hasOpt = Array.from($("set-gemini-strong-select").options).some((o) => o.value === v);
+  $("set-gemini-strong-select").value = hasOpt ? v : "__custom__";
+});
+
+$("btn-fetch-gemini-models").addEventListener("click", async () => {
+  const statusEl = $("gemini-models-status");
+  statusEl.textContent = "Đang tải...";
+  try {
+    const res = await api("/api/brain/gemini-models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ gemini_api_key: $("set-gemini-key").value.trim() || null }),
+    });
+    statusEl.textContent = res.message || "";
+    if (res.ok && res.models?.length) {
+      $("gemini-models-list").innerHTML = res.models.map((m) => `<option value="${esc(m)}"></option>`).join("");
+      populateGeminiSelect($("set-gemini-default-select"), $("set-gemini-default").value.trim(), state.geminiPresets, res.models);
+      populateGeminiSelect($("set-gemini-strong-select"), $("set-gemini-strong").value.trim(), state.geminiPresets, res.models);
+      showToast(res.message, "success");
+    } else {
+      showToast(res.message || "Không lấy được danh sách model.", "error");
+    }
+  } catch (err) {
+    statusEl.textContent = err.message;
+    showToast(err.message, "error");
+  }
+});
+
+const OPENAI_COMPAT_PRESETS = {
+  openrouter: {
+    label: "OpenRouter (Free Router)",
+    url: "https://openrouter.ai/api/v1",
+    model: "openrouter/free",
+    strong: "openrouter/free",
+  },
+  mistral: {
+    label: "Mistral AI",
+    url: "https://api.mistral.ai/v1",
+    model: "mistral-small-latest",
+    strong: "mistral-medium-latest",
+  },
+  groq: {
+    label: "Groq LPU",
+    url: "https://api.groq.com/openai/v1",
+    model: "qwen/qwen3-32b",
+    strong: "openai/gpt-oss-120b",
+  },
+  openai: {
+    label: "OpenAI",
+    url: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    strong: "gpt-4o",
+  },
+};
+
+document.querySelectorAll("[data-oa-preset]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const p = OPENAI_COMPAT_PRESETS[btn.dataset.oaPreset];
+    if (!p) return;
+    $("set-openai-url").value = p.url;
+    $("set-openai-model").value = p.model;
+    $("set-openai-strong").value = p.strong;
+    showToast(`Đã điền sẵn ${p.label}. Hãy dán API Key rồi bấm Lưu cấu hình.`, "info");
+  });
+});
+
 // ---------------- Boot ----------------
 
 (async function init() {
@@ -1307,6 +1902,7 @@ $("btn-test-brain").addEventListener("click", async () => {
       state.authToken = cfg.token || "";
     }
     await refreshBrainStatus();
+    await loadClasses();
     await loadSamplesPicker([]);
     await loadAssignments();
   } catch (err) {

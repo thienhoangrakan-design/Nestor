@@ -23,8 +23,17 @@ def _format_marked_cell(sub: dict[str, Any]) -> str:
 
 def _format_comment_cell(sub: dict[str, Any]) -> str:
     sections: list[str] = []
-    if sub.get("nhan_xet_chi_tiet"):
-        sections.append(str(sub["nhan_xet_chi_tiet"]).strip())
+    main_review = (sub.get("nhan_xet_gui_sinh_vien") or sub.get("nhan_xet_chi_tiet") or "").strip()
+    if main_review:
+        sections.append(main_review)
+
+    strengths = sub.get("diem_manh") or []
+    if strengths:
+        sections.append("Điểm mạnh: " + "; ".join(str(s) for s in strengths))
+
+    improvements = sub.get("diem_can_cai_thien") or []
+    if improvements:
+        sections.append("Cần cải thiện: " + "; ".join(str(x) for x in improvements))
 
     errors = sub.get("common_errors") or []
     if errors:

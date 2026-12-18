@@ -11,10 +11,13 @@ from app.config import PROJECT_ROOT
 from app.database import (
     create_assignment,
     create_submission,
+    delete_all_assignments,
+    delete_assignment,
     get_assignment,
     get_conn,
     list_assignments,
     list_submissions_for_assignment,
+    resync_all_metadata,
     update_assignment,
 )
 from app.schemas import (
@@ -23,7 +26,6 @@ from app.schemas import (
     BatchStartRequest,
     GoogleDocsImportRequest,
 )
-from app.services.anomaly_detector import detect_longitudinal_anomaly
 from app.services.batch_runner import batch_manager
 from app.services.excel_exporter import export_assignment_excel
 from app.services.file_parser import (
@@ -49,12 +51,6 @@ def _ingest_parsed_submission(
     meta = extract_student_metadata(parsed_text, filename)
     layer1 = analyze_layer1(parsed_text, font_anomalies=font_anomalies)
     with get_conn() as conn:
-        anomaly = detect_longitudinal_anomaly(
-            conn,
-            msv=meta["extracted_msv"],
-            ho_ten=meta["extracted_ho_ten"],
-            layer1=layer1,
-        )
         sub = create_submission(
             conn,
             {
@@ -75,9 +71,9 @@ def _ingest_parsed_submission(
                 "burstiness_std": layer1["burstiness_std"],
                 "punctuation_ratio": layer1["punctuation_ratio"],
                 "layer1_metrics": layer1,
-                "anomaly_flag": anomaly["anomaly_flag"],
-                "anomaly_reason": anomaly["anomaly_reason"],
-                "strict_mode_used": anomaly["strict_mode"],
+                "anomaly_flag": 0,
+                "anomaly_reason": "",
+                "strict_mode_used": 0,
             },
         )
     return sub
@@ -93,6 +89,14 @@ def list_assignments_route() -> list[dict[str, Any]]:
 def create_assignment_route(payload: AssignmentCreate) -> dict[str, Any]:
     with get_conn() as conn:
         return create_assignment(conn, payload.model_dump())
+
+
+@router.delete("")
+def delete_all_assignments_route() -> dict[str, Any]:
+    batch_manager.cancel_all()
+    with get_conn() as conn:
+        deleted = delete_all_assignments(conn)
+    return {"ok": True, **deleted}
 
 
 @router.get("/{assignment_id}")
@@ -114,6 +118,16 @@ def update_assignment_route(assignment_id: int, payload: AssignmentUpdate) -> di
     return updated
 
 
+@router.delete("/{assignment_id}")
+def delete_assignment_route(assignment_id: int) -> dict[str, Any]:
+    batch_manager.cancel(assignment_id)
+    with get_conn() as conn:
+        deleted = delete_assignment(conn, assignment_id)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đợt chấm.")
+    return {"ok": True, **deleted}
+
+
 @router.post("/{assignment_id}/upload")
 async def upload_submissions_route(
     assignment_id: int,
@@ -129,7 +143,7 @@ async def upload_submissions_route(
         try:
             data = await f.read()
             parsed = parse_document_bytes(data, fname)
-            source_type = "pdf" if fname.lower().endswith(".pdf") else "docx"
+            source_type = parsed.detected_format or ("pdf" if re.sub(r"\s+", "", fname.lower()).endswith(".pdf") else "docx")
             sub = _ingest_parsed_submission(
                 assignment_id=assignment_id,
                 filename=fname,
@@ -144,6 +158,20 @@ async def upload_submissions_route(
             results.append({"filename": fname, "ok": False, "error": f"Lỗi xử lý file: {exc}"})
 
     return {"results": results}
+
+
+@router.post("/{assignment_id}/reextract-metadata")
+def reextract_assignment_metadata_route(assignment_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        if get_assignment(conn, assignment_id) is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy đợt chấm.")
+        res = resync_all_metadata(conn, assignment_id=assignment_id)
+        refreshed = list_submissions_for_assignment(conn, assignment_id)
+    return {
+        "updated_count": res["updated_submissions"],
+        "updated_students": res["updated_students"],
+        "submissions": refreshed,
+    }
 
 
 @router.post("/{assignment_id}/import-gdocs")

@@ -52,7 +52,7 @@ function checkLocalPort(port, pathUrl = '/') {
   });
 }
 
-function detectBestVulkanDevice(llamaExe) {
+function detectVulkanDevices(llamaExe) {
   try {
     const out = execFileSync(llamaExe, ['--list-devices'], {
       cwd: path.dirname(llamaExe),
@@ -75,12 +75,54 @@ function detectBestVulkanDevice(llamaExe) {
         devices.push({ id, name, totalMib, freeMib, priority });
       }
     }
-    if (!devices.length) return null;
-    devices.sort((a, b) => b.priority - a.priority || b.freeMib - a.freeMib);
-    return devices[0];
+    return devices;
   } catch {
-    return null;
+    return [];
   }
+}
+
+function chooseBestVulkanDevice(devices, modelSizeGb) {
+  if (!devices || !devices.length) return null;
+  const neededGb = modelSizeGb + 1.2;
+  const fullFit = devices.filter((d) => (d.freeMib / 1024) >= neededGb);
+  if (fullFit.length) {
+    fullFit.sort((a, b) => b.priority - a.priority || b.freeMib - a.freeMib);
+    return { device: fullFit[0], fullFit: true };
+  }
+  const byMem = [...devices].sort((a, b) => b.freeMib - a.freeMib || b.priority - a.priority);
+  return { device: byMem[0], fullFit: false };
+}
+
+async function spawnAndWaitLlama(llamaExe, args, waitSteps = 150) {
+  const stderrTail = [];
+  const proc = spawn(llamaExe, args, {
+    cwd: path.dirname(llamaExe),
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  if (proc.stderr) {
+    proc.stderr.on('data', (chunk) => {
+      const lines = String(chunk).split(/\r?\n/).filter(Boolean);
+      for (const ln of lines) {
+        stderrTail.push(ln);
+        if (stderrTail.length > 25) stderrTail.shift();
+      }
+    });
+  }
+
+  let exited = false;
+  proc.on('exit', () => { exited = true; });
+  llmProc = proc;
+
+  for (let i = 0; i < waitSteps; i++) {
+    if (exited || proc.exitCode !== null) {
+      console.error('[Nestor LLM] exited early:', stderrTail.slice(-6).join(' | '));
+      return false;
+    }
+    if (await checkLocalPort(LLAMA_PORT, '/health')) return true;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return false;
 }
 
 async function ensureLocalLlmRunning(forceRestart = false) {
@@ -112,54 +154,71 @@ async function ensureLocalLlmRunning(forceRestart = false) {
   if (!preferred) {
     preferred =
       ggufs.find((f) => /32b/i.test(f)) ||
+      ggufs.find((f) => /27b/i.test(f)) ||
       ggufs.find((f) => /14b/i.test(f)) ||
+      ggufs.find((f) => /12b/i.test(f)) ||
       ggufs.find((f) => /9b/i.test(f)) ||
       ggufs.find((f) => /7b/i.test(f)) ||
+      ggufs.find((f) => /e4b/i.test(f)) ||
       ggufs[0];
   }
 
   const modelPath = path.join(ggufDir, preferred);
   const sizeGb = fs.statSync(modelPath).size / (1024 * 1024 * 1024);
-  const bestGpu = detectBestVulkanDevice(llamaExe);
+  const devices = detectVulkanDevices(llamaExe);
+  const picked = chooseBestVulkanDevice(devices, sizeGb);
 
-  const args = [
+  const baseArgs = [
+    '-m', modelPath,
+    '--host', '127.0.0.1',
+    '--port', String(LLAMA_PORT),
+    '-c', '16384',
+    '-np', '1',
+    '-ctk', 'q8_0',
+    '-ctv', 'q8_0',
+    '--reasoning', 'off',
+    '--alias', preferred,
+  ];
+
+  const gpuArgs = [...baseArgs];
+  if (picked && picked.device) {
+    const dev = picked.device;
+    const freeGb = dev.freeMib / 1024;
+    if (picked.fullFit) {
+      gpuArgs.push('--device', dev.id, '-ngl', '99');
+    } else if (freeGb >= 2.6) {
+      const ratio = Math.min(0.75, Math.max(0.25, (freeGb - 1.4) / Math.max(sizeGb, 1)));
+      const estLayers = sizeGb > 15 ? 64 : sizeGb > 6 ? 48 : 32;
+      const ngl = String(Math.max(8, Math.round(estLayers * ratio)));
+      gpuArgs.push('--device', dev.id, '-ngl', ngl);
+    } else {
+      gpuArgs.push('-ngl', '0');
+    }
+  } else {
+    gpuArgs.push('-ngl', '0');
+  }
+
+  if (await spawnAndWaitLlama(llamaExe, gpuArgs, 150)) {
+    return true;
+  }
+
+  // Fallback to safe CPU mode with 8192 context if GPU offload OOMs or fails
+  if (llmProc && !llmProc.killed) {
+    try { llmProc.kill(); } catch {}
+    llmProc = null;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  const cpuFallbackArgs = [
     '-m', modelPath,
     '--host', '127.0.0.1',
     '--port', String(LLAMA_PORT),
     '-c', '8192',
+    '-np', '1',
+    '--reasoning', 'off',
+    '-ngl', '0',
     '--alias', preferred,
   ];
-
-  if (bestGpu) {
-    const freeGb = bestGpu.freeMib / 1024;
-    let ngl = '0';
-    if (freeGb >= sizeGb + 1.0) {
-      ngl = '99';
-    } else if (freeGb >= 2.6) {
-      const ratio = Math.min(0.85, Math.max(0.25, (freeGb - 0.9) / Math.max(sizeGb, 1)));
-      const estLayers = sizeGb > 15 ? 64 : sizeGb > 7 ? 48 : 32;
-      ngl = String(Math.max(8, Math.round(estLayers * ratio)));
-    }
-    if (ngl !== '0') {
-      args.push('--device', bestGpu.id, '-ngl', ngl);
-    } else {
-      args.push('-ngl', '0');
-    }
-  } else {
-    args.push('-ngl', '0');
-  }
-
-  llmProc = spawn(llamaExe, args, {
-    cwd: path.dirname(llamaExe),
-    windowsHide: true,
-    stdio: 'ignore',
-  });
-
-  for (let i = 0; i < 45; i++) {
-    if (await checkLocalPort(LLAMA_PORT, '/health')) return true;
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  return false;
+  return spawnAndWaitLlama(llamaExe, cpuFallbackArgs, 150);
 }
 
 function findPythonExe() {
@@ -284,24 +343,40 @@ ipcMain.handle('nestor:open-external', async (_ev, url) => {
   }
 });
 
+function killProcessTree(proc) {
+  if (!proc || !proc.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch {}
+  }
+  if (!proc.killed) {
+    try { proc.kill(); } catch {}
+  }
+}
+
 function stopChildProcesses() {
-  if (backendProc && !backendProc.killed) {
-    try { backendProc.kill(); } catch {}
-  }
-  if (llmProc && !llmProc.killed) {
-    try { llmProc.kill(); } catch {}
-  }
+  killProcessTree(backendProc);
+  backendProc = null;
+  killProcessTree(llmProc);
+  llmProc = null;
 }
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
+  await session.defaultSession.clearCache().catch(() => {});
   setupSecurityHeaders();
   createWindow();
   // Start local LLM in background if a GGUF is present (non-blocking)
   ensureLocalLlmRunning(false).catch(() => {});
   await ensureBackendRunning();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.loadURL(`http://127.0.0.1:${BACKEND_PORT}/`);
+    mainWindow.loadURL(`http://127.0.0.1:${BACKEND_PORT}/?boot=${Date.now()}`, {
+      extraHeaders: 'pragma: no-cache\nCache-Control: no-cache\n',
+    });
   }
 });
 

@@ -10,8 +10,16 @@ from app.schemas import (
     BrainSelectLocalRequest,
     BrainSettingsUpdate,
     BrainTestRequest,
+    GeminiModelsRequest,
 )
-from app.services.brain_manager import get_brain_status, test_brain_connection
+from app.services.brain_manager import (
+    DEFAULT_GEMINI_MODEL,
+    GEMINI_MODEL_PRESETS,
+    STRONG_GEMINI_MODEL,
+    get_brain_status,
+    list_available_gemini_models,
+    test_brain_connection,
+)
 from app.services.setup_downloader import model_setup_manager, set_active_local_model
 
 router = APIRouter(prefix="/api", tags=["brain"])
@@ -30,8 +38,9 @@ def _present_settings(settings: dict[str, str]) -> dict[str, Any]:
         "brain_mode": settings.get("brain_mode", "auto_online_first"),
         "has_gemini_key": bool(g_key),
         "gemini_key_masked": _mask_key(g_key),
-        "gemini_default_model": settings.get("gemini_default_model", "gemini-2.5-flash"),
-        "gemini_strong_model": settings.get("gemini_strong_model", "gemini-2.5-pro"),
+        "gemini_default_model": settings.get("gemini_default_model", DEFAULT_GEMINI_MODEL),
+        "gemini_strong_model": settings.get("gemini_strong_model", STRONG_GEMINI_MODEL),
+        "gemini_presets": GEMINI_MODEL_PRESETS,
         "has_openai_key": bool(o_key),
         "openai_key_masked": _mask_key(o_key),
         "openai_base_url": settings.get("openai_base_url", "https://api.openai.com/v1"),
@@ -109,3 +118,18 @@ def select_local_brain_route(payload: BrainSelectLocalRequest) -> dict[str, Any]
     with get_conn() as conn:
         save_settings(conn, {"local_model_name": chosen})
     return {"ok": True, "active_local_model": chosen}
+
+
+@router.post("/brain/gemini-models")
+async def list_gemini_models_route(payload: GeminiModelsRequest | None = None) -> dict[str, Any]:
+    import asyncio
+    with get_conn() as conn:
+        settings = load_settings(conn)
+    key = ((payload.gemini_api_key if payload else None) or "").strip() or settings.get("gemini_api_key", "")
+    if not key:
+        return {"ok": False, "models": [], "message": "Vui lòng nhập Gemini API Key trước."}
+    try:
+        models = await asyncio.to_thread(list_available_gemini_models, key)
+        return {"ok": True, "models": models, "message": f"Tìm thấy {len(models)} model Gemini khả dụng."}
+    except Exception as exc:
+        return {"ok": False, "models": [], "message": f"Không thể lấy danh sách model: {exc}"}

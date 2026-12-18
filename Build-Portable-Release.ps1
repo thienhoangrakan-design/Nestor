@@ -2,16 +2,18 @@
 # Dong goi ban Nestor-Portable Zero-dependency (khong can cai Python, Node.js, CUDA)
 # Nguoi nhan chi can giai nen -> nhay dup Nestor.exe de su dung ngay.
 param(
-    [string]$Version = "1.0"
+    [string]$Version = "1.0",
+    [switch]$ReuseExistingDir
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ReleaseRoot = Join-Path $Root "release"
 $OutDir = Join-Path $ReleaseRoot "Nestor-$Version"
 $ZipPath = Join-Path $ReleaseRoot "Nestor-Portable-v$Version.zip"
 
-if ((Test-Path $OutDir) -or (Test-Path $ZipPath)) {
+if ((-not $ReuseExistingDir) -and ((Test-Path $OutDir) -or (Test-Path $ZipPath))) {
     $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
     $OutDir = Join-Path $ReleaseRoot "Nestor-$Version-$stamp"
     $ZipPath = Join-Path $ReleaseRoot "Nestor-Portable-v$Version-$stamp.zip"
@@ -35,13 +37,13 @@ $ElectronDist = "$Root\desktop\node_modules\electron\dist"
 if (-not (Test-Path "$ElectronDist\electron.exe")) {
     throw "Khong tim thay Electron runtime tai $ElectronDist"
 }
-Get-ChildItem -Path $ElectronDist -Exclude "electron.exe","resources","dist" | ForEach-Object {
+Get-ChildItem -Path $ElectronDist | Where-Object { $_.Name -notin @("electron.exe", "resources", "dist") } | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination $OutDir -Recurse -Force
 }
 Copy-Item -Path "$ElectronDist\electron.exe" -Destination "$OutDir\Nestor.exe" -Force
 if (Test-Path "$ElectronDist\resources") {
     New-Item -ItemType Directory -Force -Path "$OutDir\resources" | Out-Null
-    Get-ChildItem -Path "$ElectronDist\resources" -Exclude "default_app.asar" | ForEach-Object {
+    Get-ChildItem -Path "$ElectronDist\resources" | Where-Object { $_.Name -ne "default_app.asar" } | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination "$OutDir\resources" -Recurse -Force
     }
 }
@@ -152,9 +154,26 @@ TINH NANG CHINH:
 ================================================================
 "@ | Set-Content -Path "$OutDir\HUONG-DAN-SU-DUNG.txt" -Encoding UTF8
 
-Write-Host "=== [6/7] Thong ke dung luong ban Portable ===" -ForegroundColor Cyan
+Write-Host "=== [6/7] Kiem tra tinh toan ven va thong ke dung luong ban Portable ===" -ForegroundColor Cyan
+$RequiredPaths = @(
+    "Nestor.exe",
+    "ffmpeg.dll",
+    "icudtl.dat",
+    "v8_context_snapshot.bin",
+    "resources.pak",
+    "locales",
+    "resources\app\electron\main.cjs",
+    "runtime\python\python.exe",
+    "tools\llama\llama-server.exe"
+)
+foreach ($rel in $RequiredPaths) {
+    $full = Join-Path $OutDir $rel
+    if (-not (Test-Path $full)) {
+        throw "Thieu tep bat buoc trong ban Portable: $rel ($full)"
+    }
+}
 $totalMB = [math]::Round(((Get-ChildItem -Path $OutDir -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
-Write-Host "Tong dung luong chua nen: $totalMB MB" -ForegroundColor Yellow
+Write-Host "Kiem tra toan ven OK. Tong dung luong chua nen: $totalMB MB" -ForegroundColor Yellow
 
 Write-Host "=== [7/7] Dang nen file ZIP: $ZipPath ===" -ForegroundColor Cyan
 $pyZip = "$Root\backend\.venv\Scripts\python.exe"

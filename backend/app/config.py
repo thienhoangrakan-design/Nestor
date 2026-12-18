@@ -29,8 +29,8 @@ def get_default_settings() -> dict[str, str]:
     return {
         "brain_mode": "auto_online_first",
         "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
-        "gemini_default_model": os.getenv("NESTOR_GEMINI_DEFAULT", "gemini-2.5-flash"),
-        "gemini_strong_model": os.getenv("NESTOR_GEMINI_STRONG", "gemini-2.5-pro"),
+        "gemini_default_model": os.getenv("NESTOR_GEMINI_DEFAULT", "gemini-3.5-flash-lite"),
+        "gemini_strong_model": os.getenv("NESTOR_GEMINI_STRONG", "gemini-3.5-flash"),
         "openai_base_url": os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         "openai_api_key": os.getenv("OPENAI_API_KEY", ""),
         "openai_model": "gpt-4o-mini",

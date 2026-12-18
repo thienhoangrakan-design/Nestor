@@ -146,9 +146,18 @@ async def factcheck_literature_web(text: str, extra_query: str = "") -> dict[str
 
 
 async def check_internet_reachable() -> bool:
-    try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
-            r = await client.head("https://vi.wikipedia.org/wiki/Trang_Ch%C3%ADnh")
-            return r.status_code < 500
-    except Exception:
-        return False
+    headers = {"User-Agent": "NestorLiteratureAssistant/1.0"}
+    endpoints = (
+        "https://www.google.com/generate_204",
+        "https://generativelanguage.googleapis.com/",
+        "https://vi.wikipedia.org/wiki/Trang_Ch%C3%ADnh",
+    )
+    async with httpx.AsyncClient(timeout=3.5, headers=headers, follow_redirects=True) as client:
+        for url in endpoints:
+            try:
+                r = await client.head(url)
+                if r.status_code < 500:
+                    return True
+            except Exception:
+                continue
+    return False

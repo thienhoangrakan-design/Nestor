@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,12 +25,24 @@ class ParsedDocument:
     font_anomalies: list[dict[str, Any]] = field(default_factory=list)
     dominant_font: str = ""
     dominant_size: float | None = None
+    detected_format: str = ""
 
 
 def _norm_font(name: str | None) -> str:
     if not name:
         return ""
     return re.sub(r"^[A-Z]{6}\+", "", name.strip())
+
+
+def _font_family_key(name: str | None) -> str:
+    """Normalize font name to base family so Bold/Italic/PSMT variants match the base font."""
+    base = _norm_font(name)
+    if not base:
+        return ""
+    base = base.split(",")[0].split("-")[0]
+    base = re.sub(r"(?:PSMT|PS|MT|Regular|BoldItalic|Bold|Italic|Oblique|Light|Medium|Semibold|SemiBold|Black)$", "", base, flags=re.IGNORECASE)
+    base = re.sub(r"[\s_]+", "", base).lower()
+    return base or _norm_font(name).lower()
 
 
 def parse_docx_bytes(data: bytes) -> ParsedDocument:
@@ -40,7 +53,9 @@ def parse_docx_bytes(data: bytes) -> ParsedDocument:
 
     paragraphs_text: list[str] = []
     table_lines: list[str] = []
-    for table in doc.tables[:2]:
+    for table in doc.tables[:4]:
+        if len(table.rows) > 14:
+            continue
         for row in table.rows:
             cells = [" ".join(c.text.split()) for c in row.cells if c.text.strip()]
             if cells:
@@ -111,7 +126,7 @@ def parse_docx_bytes(data: bytes) -> ParsedDocument:
     if table_lines:
         combined.extend(table_lines)
     combined.extend(paragraphs_text)
-    full_text = "\n\n".join(combined).strip()
+    full_text = unicodedata.normalize("NFC", "\n\n".join(combined)).strip()
 
     if not full_text:
         raise FileParseError("File .docx không chứa nội dung văn bản.")
@@ -121,14 +136,115 @@ def parse_docx_bytes(data: bytes) -> ParsedDocument:
         font_anomalies=font_anomalies,
         dominant_font=dominant_font,
         dominant_size=dominant_size,
+        detected_format="docx",
     )
+
+
+_PUA_GLYPHS_RE = re.compile(r"[\ue000-\uf8ff]")
+
+
+def _extract_pdf_page_text_and_styles(
+    page: Any,
+    page_idx: int,
+    total_pages: int,
+    span_counter: Counter[tuple[str, float]],
+    block_styles: list[tuple[int, str, float, str, bool]],
+) -> str:
+    """Reconstruct page text from rawdict char bboxes so tight PDF word gaps (e.g. 3.25pt) become spaces."""
+    try:
+        page_dict = page.get_text("rawdict")
+    except Exception:
+        raw_fallback = _PUA_GLYPHS_RE.sub("", page.get_text("text") or "")
+        return unicodedata.normalize("NFC", raw_fallback).strip()
+
+    blocks_out: list[str] = []
+    for block in page_dict.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        lines_out: list[str] = []
+        block_text_parts: list[str] = []
+        block_counter: Counter[tuple[str, float]] = Counter()
+        bold_chars = 0
+        total_chars = 0
+
+        for line in block.get("lines", []):
+            parts: list[str] = []
+            prev_x1: float | None = None
+            prev_ch = ""
+            prev_sz = 12.0
+
+            for span in line.get("spans", []):
+                sz = float(span.get("size") or 12.0)
+                fname = _norm_font(span.get("font")) or "Default"
+                fsize = round(sz, 1)
+                flags = int(span.get("flags", 0))
+                is_bold = bool(flags & 16) or ("bold" in fname.lower())
+
+                span_chars: list[str] = []
+                for c in span.get("chars", []):
+                    raw_ch = c.get("c", "")
+                    if not raw_ch:
+                        continue
+                    ch = _PUA_GLYPHS_RE.sub("", raw_ch)
+                    if not ch:
+                        continue
+                    bbox = c.get("bbox")
+                    if bbox and prev_x1 is not None and not ch.isspace() and not prev_ch.isspace():
+                        gap = float(bbox[0]) - prev_x1
+                        thresh = max(1.8, min(prev_sz, sz) * 0.18)
+                        if gap >= thresh:
+                            parts.append(" ")
+                    parts.append(ch)
+                    span_chars.append(ch)
+                    if bbox:
+                        prev_x1 = float(bbox[2])
+                    prev_ch = ch
+                    prev_sz = sz
+
+                stxt = "".join(span_chars).strip()
+                if stxt:
+                    block_text_parts.append(stxt)
+                    slen = len(stxt)
+                    total_chars += slen
+                    if is_bold:
+                        bold_chars += slen
+                    block_counter[(fname, fsize)] += slen
+                    if page_idx > 0 or total_pages == 1:
+                        span_counter[(fname, fsize)] += slen
+
+            line_str = re.sub(r"[ \t]{2,}", " ", "".join(parts)).strip()
+            if line_str:
+                lines_out.append(line_str)
+
+        if lines_out:
+            blocks_out.append("\n".join(lines_out))
+
+        joined = " ".join(lines_out) if lines_out else " ".join(block_text_parts)
+        words_cnt = len(joined.split())
+        is_toc_or_dots = bool(re.search(r"\.{5,}", joined))
+        is_mostly_bold = total_chars > 0 and (bold_chars / total_chars) >= 0.75
+        if (
+            (page_idx > 0 or total_pages == 1)
+            and words_cnt >= 25
+            and not is_toc_or_dots
+            and not is_mostly_bold
+            and block_counter
+        ):
+            b_font, b_size = block_counter.most_common(1)[0][0]
+            block_styles.append((page_idx + 1, b_font, b_size, joined[:110], is_mostly_bold))
+
+    page_text = "\n".join(blocks_out)
+    return unicodedata.normalize("NFC", page_text).strip()
 
 
 def parse_pdf_bytes(data: bytes) -> ParsedDocument:
     try:
-        import fitz
-    except ImportError as exc:
-        raise FileParseError(f"Thiếu thư viện đọc PDF (PyMuPDF): {exc}") from exc
+        import pymupdf as fitz
+    except ImportError:
+        try:
+            import fitz
+        except ImportError as exc:
+            raise FileParseError(f"Thiếu thư viện đọc PDF (PyMuPDF): {exc}") from exc
 
     try:
         pdf_doc = fitz.open(stream=data, filetype="pdf")
@@ -137,34 +253,14 @@ def parse_pdf_bytes(data: bytes) -> ParsedDocument:
 
     pages_text: list[str] = []
     span_counter: Counter[tuple[str, float]] = Counter()
-    block_styles: list[tuple[int, str, float, str]] = []
+    block_styles: list[tuple[int, str, float, str, bool]] = []
 
     try:
+        total_pages = len(pdf_doc)
         for page_idx, page in enumerate(pdf_doc):
-            pages_text.append(page.get_text("text").strip())
-            try:
-                page_dict = page.get_text("dict")
-                for block in page_dict.get("blocks", []):
-                    if block.get("type") != 0:
-                        continue
-                    block_text_parts: list[str] = []
-                    block_counter: Counter[tuple[str, float]] = Counter()
-                    for line in block.get("lines", []):
-                        for span in line.get("spans", []):
-                            stxt = (span.get("text") or "").strip()
-                            if not stxt:
-                                continue
-                            block_text_parts.append(stxt)
-                            fname = _norm_font(span.get("font")) or "Default"
-                            fsize = round(float(span.get("size", 0.0)), 1)
-                            block_counter[(fname, fsize)] += len(stxt)
-                            span_counter[(fname, fsize)] += len(stxt)
-                    joined = " ".join(block_text_parts)
-                    if len(joined.split()) >= 12 and block_counter:
-                        b_font, b_size = block_counter.most_common(1)[0][0]
-                        block_styles.append((page_idx + 1, b_font, b_size, joined[:110]))
-            except Exception:
-                continue
+            pages_text.append(
+                _extract_pdf_page_text_and_styles(page, page_idx, total_pages, span_counter, block_styles)
+            )
     finally:
         pdf_doc.close()
 
@@ -172,10 +268,32 @@ def parse_pdf_bytes(data: bytes) -> ParsedDocument:
     dominant_size: float | None = None
     font_anomalies: list[dict[str, Any]] = []
     if span_counter:
-        dominant_font, dominant_size = span_counter.most_common(1)[0][0]
-        for page_num, b_font, b_size, snippet in block_styles:
-            font_diff = b_font.split("-")[0] != dominant_font.split("-")[0]
-            size_diff = abs(b_size - dominant_size) >= 1.5
+        # Compute dominant font family and dominant size independently so Bold/Italic variants merge cleanly
+        family_weights: Counter[str] = Counter()
+        size_weights: Counter[float] = Counter()
+        best_font_for_family: dict[str, tuple[str, int]] = {}
+        for (fname, fsize), w in span_counter.items():
+            fkey = _font_family_key(fname)
+            family_weights[fkey] += w
+            size_weights[fsize] += w
+            prev = best_font_for_family.get(fkey)
+            if prev is None or w > prev[1]:
+                best_font_for_family[fkey] = (fname, w)
+
+        dom_family = family_weights.most_common(1)[0][0]
+        dominant_font = best_font_for_family[dom_family][0]
+        dominant_size = size_weights.most_common(1)[0][0]
+
+        for page_num, b_font, b_size, snippet, _ in block_styles:
+            b_family = _font_family_key(b_font)
+            font_diff = (
+                bool(b_family)
+                and bool(dom_family)
+                and b_family != dom_family
+                and b_font != "Default"
+                and dominant_font != "Default"
+            )
+            size_diff = dominant_size is not None and abs(b_size - dominant_size) >= 2.0
             if font_diff or size_diff:
                 font_anomalies.append(
                     {
@@ -197,14 +315,18 @@ def parse_pdf_bytes(data: bytes) -> ParsedDocument:
         font_anomalies=font_anomalies,
         dominant_font=dominant_font,
         dominant_size=dominant_size,
+        detected_format="pdf",
     )
 
 
 def parse_document_bytes(data: bytes, filename: str) -> ParsedDocument:
-    lower = (filename or "").lower()
-    if lower.endswith(".docx"):
+    lower = (filename or "").strip().lower()
+    compact_ext = re.sub(r"\s+", "", lower)
+    head = (data or b"").lstrip()[:8]
+
+    if compact_ext.endswith(".docx") or (head.startswith(b"PK\x03\x04") and not compact_ext.endswith(".pdf")):
         return parse_docx_bytes(data)
-    if lower.endswith(".pdf"):
+    if compact_ext.endswith(".pdf") or head.startswith(b"%PDF-"):
         return parse_pdf_bytes(data)
     raise FileParseError(f"Định dạng file không được hỗ trợ: {filename} (chỉ hỗ trợ .docx và .pdf).")
 
